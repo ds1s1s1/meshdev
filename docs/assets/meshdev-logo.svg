@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="MeshDev Logo">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#141B29" />
+      <stop offset="55%" stop-color="#0B0F17" />
+      <stop offset="100%" stop-color="#080A0F" />
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6A8AB8" stop-opacity="0.72" />
+      <stop offset="100%" stop-color="#283244" stop-opacity="0.85" />
+    </linearGradient>
+    <radialGradient id="auraBlue" cx="0.30" cy="0.50" r="0.38">
+      <stop offset="0%" stop-color="#5EA6FF" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#5EA6FF" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="auraCopper" cx="0.74" cy="0.50" r="0.36">
+      <stop offset="0%" stop-color="#F09356" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#F09356" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="hexGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#A8D5FF" />
+      <stop offset="52%" stop-color="#5EA6FF" />
+      <stop offset="100%" stop-color="#2B78E4" />
+    </linearGradient>
+    <radialGradient id="nodeGrad" cx="0.32" cy="0.30" r="0.78">
+      <stop offset="0%" stop-color="#FFD2AA" />
+      <stop offset="52%" stop-color="#F09356" />
+      <stop offset="100%" stop-color="#C96832" />
+    </radialGradient>
+    <linearGradient id="traceTop" x1="0.38" y1="0.42" x2="0.70" y2="0.25">
+      <stop offset="0%" stop-color="#5EA6FF" />
+      <stop offset="100%" stop-color="#F09356" />
+    </linearGradient>
+    <linearGradient id="traceMid" x1="0.42" y1="0.50" x2="0.75" y2="0.50">
+      <stop offset="0%" stop-color="#5EA6FF" />
+      <stop offset="100%" stop-color="#F09356" />
+    </linearGradient>
+    <linearGradient id="traceBot" x1="0.38" y1="0.58" x2="0.70" y2="0.75">
+      <stop offset="0%" stop-color="#5EA6FF" />
+      <stop offset="100%" stop-color="#F09356" />
+    </linearGradient>
+  </defs>
+
+  <!-- Squircle container -->
+  <rect x="10" y="10" width="236" height="236" rx="56" fill="url(#bgGrad)" stroke="url(#rimGrad)" stroke-width="4" />
+  <rect x="16" y="16" width="224" height="224" rx="51" fill="none" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1.5" />
+
+  <!-- Ambient auras -->
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#auraBlue)" />
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#auraCopper)" />
+
+  <!-- Orbital telemetry rings -->
+  <circle cx="129" cy="128" r="86" fill="none" stroke="#94B3E0" stroke-opacity="0.18" stroke-width="2" />
+  <circle cx="129" cy="128" r="56" fill="none" stroke="#5EA6FF" stroke-opacity="0.14" stroke-width="1.5" stroke-dasharray="4 6" />
+
+  <!-- Luminous bridge conduits -->
+  <path d="M104 106 Q131 63 178 65" fill="none" stroke="url(#traceTop)" stroke-width="7" stroke-linecap="round" opacity="0.92" />
+  <path d="M111 128 Q144 128 191 128" fill="none" stroke="url(#traceMid)" stroke-width="7.5" stroke-linecap="round" opacity="0.94" />
+  <path d="M104 150 Q131 193 178 191" fill="none" stroke="url(#traceBot)" stroke-width="7" stroke-linecap="round" opacity="0.92" />
+
+  <!-- Junction dots -->
+  <circle cx="136" cy="76" r="4" fill="#EEF6FF" opacity="0.92" />
+  <circle cx="148" cy="128" r="4" fill="#EEF6FF" opacity="0.92" />
+  <circle cx="136" cy="180" r="4" fill="#EEF6FF" opacity="0.92" />
+
+  <!-- Antigravity Lead Hexagon Prism -->
+  <polygon points="78,86 114,107 114,149 78,170 42,149 42,107" fill="#0A0E16" stroke="#0A0E16" stroke-width="10" stroke-linejoin="round" />
+  <polygon points="78,90 111,109 111,147 78,166 45,147 45,109" fill="url(#hexGrad)" stroke="#E0F2FF" stroke-opacity="0.55" stroke-width="2" stroke-linejoin="round" />
+  <polygon points="78,92 109,110 78,128 47,110" fill="#D4ECFF" opacity="0.16" />
+  <polygon points="78,113 93,128 78,143 63,128" fill="#ECF6FF" />
+
+  <!-- Claude Squad Satellite Nodes -->
+  <g>
+    <circle cx="178" cy="65" r="24.5" fill="none" stroke="#F09356" stroke-opacity="0.42" stroke-width="1.6" />
+    <circle cx="178" cy="65" r="18.5" fill="url(#nodeGrad)" stroke="#0A0E16" stroke-width="3" />
+    <circle cx="178" cy="65" r="5.5" fill="#FFF3E8" />
+  </g>
+  <g>
+    <circle cx="191" cy="128" r="26" fill="none" stroke="#F09356" stroke-opacity="0.46" stroke-width="1.6" />
+    <circle cx="191" cy="128" r="20" fill="url(#nodeGrad)" stroke="#0A0E16" stroke-width="3" />
+    <circle cx="191" cy="128" r="6" fill="#FFF3E8" />
+  </g>
+  <g>
+    <circle cx="178" cy="191" r="24.5" fill="none" stroke="#F09356" stroke-opacity="0.42" stroke-width="1.6" />
+    <circle cx="178" cy="191" r="18.5" fill="url(#nodeGrad)" stroke="#0A0E16" stroke-width="3" />
+    <circle cx="178" cy="191" r="5.5" fill="#FFF3E8" />
+  </g>
+</svg>

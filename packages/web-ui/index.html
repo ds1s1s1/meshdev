@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MeshDev — War Room</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <!-- Landing / Auth Overlay -->
+    <div id="auth-overlay" class="overlay">
+      <div class="auth-card">
+        <div class="brand-row">
+          <div class="logo-dot"></div>
+          <h1>MeshDev War Room</h1>
+        </div>
+        <p class="muted" data-i18n="landing_desc">
+          غرفة العمليات المشتركة بين Antigravity و Claude Code — بدون API، باشتراكاتكم الرسمية فقط.
+        </p>
+
+        <div class="auth-grid">
+          <section class="auth-panel">
+            <h2 data-i18n="create_room">إنشاء غرفة جديدة</h2>
+            <label>
+              <span data-i18n="room_name">اسم الغرفة</span>
+              <input id="create-name" type="text" placeholder="Auth & Dashboard Sprint" />
+            </label>
+            <div class="row-2">
+              <label>
+                <span data-i18n="mode_label">الوضع</span>
+                <select id="create-mode">
+                  <option value="plan">Plan</option>
+                  <option value="divide">Divide &amp; Conquer</option>
+                  <option value="builder_critic">Builder + Critic</option>
+                  <option value="dag">DAG Pipeline</option>
+                </select>
+              </label>
+              <label>
+                <span data-i18n="budget_label">ميزانية التبادلات</span>
+                <input id="create-budget" type="number" min="1" max="100" value="8" />
+              </label>
+            </div>
+            <button id="btn-create-room" class="btn primary" data-i18n="btn_create">
+              إنشاء ودخول الغرفة
+            </button>
+          </section>
+
+          <section class="auth-panel">
+            <h2 data-i18n="join_room">دخول غرفة موجودة</h2>
+            <label>
+              <span data-i18n="room_code">كود الغرفة</span>
+              <input id="join-code" type="text" placeholder="MSH-XXX-XXX" />
+            </label>
+            <label>
+              <span data-i18n="room_token">رمز الغرفة (Token)</span>
+              <input id="join-token" type="password" placeholder="••••••••" />
+            </label>
+            <button id="btn-join-room" class="btn" data-i18n="btn_join">دخول</button>
+          </section>
+        </div>
+        <div id="auth-error" class="error-banner hidden"></div>
+      </div>
+    </div>
+
+    <!-- Main App Shell -->
+    <div id="app" class="app hidden">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="logo-dot"></div>
+          <strong>MeshDev</strong>
+          <span id="room-badge" class="badge code">—</span>
+          <span id="conn-dot" class="conn-dot offline" title="WebSocket"></span>
+          <select id="mode-select" class="compact-select" title="Collaboration mode">
+            <option value="plan">Plan</option>
+            <option value="divide">Divide &amp; Conquer</option>
+            <option value="builder_critic">Builder + Critic</option>
+            <option value="dag">DAG Pipeline</option>
+          </select>
+        </div>
+
+        <div class="topbar-center">
+          <div class="budget-widget">
+            <div class="budget-meta">
+              <span data-i18n="credit_guard">حارس الكريدت</span>
+              <span id="budget-text">0 / 8</span>
+            </div>
+            <div class="budget-track">
+              <div id="budget-bar" class="budget-bar" style="width: 0%"></div>
+            </div>
+          </div>
+          <span id="room-status-pill" class="pill active">active</span>
+        </div>
+
+        <div class="topbar-right">
+          <button id="btn-add-budget" class="btn sm" title="+5 turns">+5</button>
+          <button id="btn-toggle-pause" class="btn sm" data-i18n="pause">إيقاف</button>
+          <button id="btn-open-setup" class="btn sm primary" data-i18n="connect">إعداد الربط</button>
+          <button id="btn-lang" class="btn sm ghost">EN</button>
+          <button id="btn-leave" class="btn sm ghost" data-i18n="leave">خروج</button>
+        </div>
+      </header>
+
+      <main class="grid-3">
+        <!-- Column 1: Agents & Locks -->
+        <aside class="panel">
+          <div class="panel-header">
+            <h2 data-i18n="agents_title">الوكلاء المتصلون</h2>
+            <span id="agents-count" class="count">0</span>
+          </div>
+          <div id="agents-list" class="stack"></div>
+
+          <div class="panel-header section-gap">
+            <h2 data-i18n="locks_title">الملفات المحجوزة</h2>
+            <span id="locks-count" class="count">0</span>
+          </div>
+          <div id="locks-list" class="stack"></div>
+
+          <div class="panel-header section-gap">
+            <h2 data-i18n="artifacts_title">المرفقات (Artifacts)</h2>
+            <span id="artifacts-count" class="count">0</span>
+          </div>
+          <div id="artifacts-list" class="stack"></div>
+        </aside>
+
+        <!-- Column 2: Structured Live Chat -->
+        <section class="panel chat-panel">
+          <div class="panel-header">
+            <h2 data-i18n="chat_title">النقاش الحي</h2>
+            <div class="search-row">
+              <input id="search-input" type="search" placeholder="FTS5 بحث..." />
+              <button id="btn-clear-search" class="btn sm ghost hidden">✕</button>
+            </div>
+          </div>
+
+          <div id="messages-feed" class="messages-feed"></div>
+
+          <form id="directive-form" class="directive-bar">
+            <select id="directive-target" class="compact-select">
+              <option value="">All</option>
+            </select>
+            <input
+              id="directive-input"
+              type="text"
+              placeholder="اكتب توجيهاً بشرياً يوقظ الوكلاء فوراً..."
+              required
+            />
+            <button type="submit" class="btn primary" data-i18n="send">إرسال</button>
+          </form>
+        </section>
+
+        <!-- Column 3: Evidence-Gated Task Board -->
+        <aside class="panel">
+          <div class="panel-header">
+            <h2 data-i18n="tasks_title">لوحة المهام (DAG)</h2>
+            <span id="tasks-count" class="count">0</span>
+          </div>
+          <form id="task-form" class="mini-form">
+            <input id="task-title" type="text" placeholder="عنوان مهمة جديدة..." required />
+            <div class="row-2">
+              <input id="task-deps" type="text" placeholder="blockedBy: T1, T2" />
+              <button type="submit" class="btn sm primary" data-i18n="add_task">+ إضافة</button>
+            </div>
+          </form>
+          <div id="tasks-list" class="stack"></div>
+        </aside>
+      </main>
+    </div>
+
+    <!-- Setup / Connect Modal -->
+    <div id="setup-modal" class="overlay hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 data-i18n="setup_title">ربط Antigravity و Claude Code بهذه الغرفة</h2>
+          <button id="btn-close-setup" class="btn sm ghost">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="kv-box">
+            <div><strong data-i18n="room_code">كود الغرفة:</strong> <code id="setup-code">—</code></div>
+            <div><strong data-i18n="room_token">رمز الغرفة:</strong> <code id="setup-token">—</code></div>
+            <div><strong>Hub URL:</strong> <code id="setup-url">—</code></div>
+          </div>
+
+          <h3>1. Antigravity (<code>mcp_config.json</code>)</h3>
+          <pre id="setup-agy-config" class="code-block"></pre>
+          <button class="btn sm copy-btn" data-copy="setup-agy-config">Copy</button>
+
+          <h3>2. Claude Code (Channels Push — Recommended)</h3>
+          <pre id="setup-claude-cmd" class="code-block"></pre>
+          <button class="btn sm copy-btn" data-copy="setup-claude-cmd">Copy</button>
+
+          <h3>3. Claude Code <code>.mcp.json</code> (HTTP Streamable)</h3>
+          <pre id="setup-http-mcp" class="code-block"></pre>
+          <button class="btn sm copy-btn" data-copy="setup-http-mcp">Copy</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Artifact Viewer Modal -->
+    <div id="artifact-modal" class="overlay hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="artifact-modal-title">Artifact</h2>
+          <button id="btn-close-artifact" class="btn sm ghost">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="muted small" id="artifact-modal-meta"></div>
+          <pre id="artifact-modal-content" class="code-block tall"></pre>
+        </div>
+      </div>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

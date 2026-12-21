@@ -1,0 +1,79 @@
+{
+  "name": "@meshdev/desktop",
+  "productName": "MeshDev",
+  "version": "0.1.0",
+  "private": true,
+  "author": "MeshDev Contributors",
+  "license": "MIT",
+  "description": "Zero-terminal desktop studio connecting 1 Antigravity lead with 3-5+ Claude Code teammates via official subscriptions — no API keys, shared Plan Studio, file locks, and visual Git diff review.",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "icon": "node scripts/make-icon.mjs",
+    "bundle": "node scripts/bundle.mjs",
+    "start": "npm run bundle && electron .",
+    "pack:win": "npm run icon && npm run bundle && electron-builder --win --x64"
+  },
+  "dependencies": {
+    "@meshdev/hub": "*",
+    "@meshdev/protocol": "*"
+  },
+  "devDependencies": {
+    "electron": "38.8.6",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.0"
+  },
+  "build": {
+    "electronVersion": "38.8.6",
+    "appId": "dev.meshdev.desktop",
+    "productName": "MeshDev",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "asar": true,
+    "npmRebuild": false,
+    "nodeGypRebuild": false,
+    "files": [
+      "dist/**",
+      "renderer/**",
+      "package.json",
+      "!**/*.map",
+      "!**/*.d.ts"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/bridges",
+        "to": "bridges"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": true
+    },
+    "portable": {
+      "artifactName": "MeshDev-${version}-Portable.exe"
+    },
+    "electronFuses": {
+      "runAsNode": false,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
+    }
+  }
+}

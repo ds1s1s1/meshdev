@@ -1,0 +1,18 @@
+{
+  "name": "@meshdev/bridge-antigravity",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "meshdev-agy-bridge": "./dist/index.js",
+    "meshdev-agy-sidecar": "./dist/sidecar.js",
+    "meshdev-agy-lock-hook": "./dist/hook-lock-check.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@meshdev/protocol": "*"
+  }
+}

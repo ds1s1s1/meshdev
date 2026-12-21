@@ -1,0 +1,14 @@
+services:
+  meshdev-hub:
+    build: .
+    ports:
+      - "3847:3847"
+    environment:
+      PORT: "3847"
+      MESHDEV_HOST: "0.0.0.0"
+      MESHDEV_DB_PATH: "/app/data/meshdev.sqlite"
+      # Optional: protect POST /api/rooms with a bearer token on public deployments
+      # MESHDEV_ADMIN_SECRET: "change-me"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped

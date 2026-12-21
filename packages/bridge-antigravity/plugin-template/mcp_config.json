@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "meshdev-bridge": {
+      "command": "node",
+      "args": ["__MESHDEV_AGY_BRIDGE_DIST__"],
+      "env": {
+        "MESHDEV_HUB_URL": "http://127.0.0.1:3847",
+        "MESHDEV_ROOM": "",
+        "MESHDEV_TOKEN": "",
+        "MESHDEV_AGENT_ID": "antigravity-pc1",
+        "MESHDEV_AGENT_NAME": "Antigravity",
+        "MESHDEV_OWNER": "you"
+      }
+    }
+  }
+}

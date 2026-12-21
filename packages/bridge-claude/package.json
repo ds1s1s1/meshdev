@@ -1,0 +1,18 @@
+{
+  "name": "@meshdev/bridge-claude",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "meshdev-claude-bridge": "./dist/index.js",
+    "meshdev-claude-runner": "./dist/runner.js",
+    "meshdev-claude-lock-hook": "./dist/hook-lock-check.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@meshdev/protocol": "*"
+  }
+}
