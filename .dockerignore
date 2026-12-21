@@ -1,0 +1,16 @@
+node_modules/
+release/
+data/
+docs/
+.git/
+SESSION_HANDOFF.md
+packages/desktop/resources/bridges/
+packages/desktop/build/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+*.log
+packages/*/dist/
+tests/
+*.md

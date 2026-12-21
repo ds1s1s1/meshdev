@@ -68,6 +68,7 @@
     lang: localStorage.getItem('meshdev_lang') || 'ar',
     roomCode: '',
     token: '',
+    operatorToken: '',
     room: null,
     agents: [],
     messages: [],
@@ -111,9 +112,14 @@
     el.classList.toggle('hidden', !msg);
   }
 
+  function activeAuthToken() {
+    return state.operatorToken || state.token;
+  }
+
   async function api(path, options = {}) {
     const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
-    if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    const tok = activeAuthToken();
+    if (tok) headers.Authorization = `Bearer ${tok}`;
     const res = await fetch(path, { ...options, headers });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -123,15 +129,23 @@
   }
 
   function saveSession() {
-    localStorage.setItem('meshdev_room', state.roomCode);
-    localStorage.setItem('meshdev_token', state.token);
+    sessionStorage.setItem('meshdev_room', state.roomCode);
+    sessionStorage.setItem('meshdev_token', state.token);
+    if (state.operatorToken) sessionStorage.setItem('meshdev_op_token', state.operatorToken);
+    else sessionStorage.removeItem('meshdev_op_token');
+    localStorage.removeItem('meshdev_room');
+    localStorage.removeItem('meshdev_token');
   }
 
   function clearSession() {
+    sessionStorage.removeItem('meshdev_room');
+    sessionStorage.removeItem('meshdev_token');
+    sessionStorage.removeItem('meshdev_op_token');
     localStorage.removeItem('meshdev_room');
     localStorage.removeItem('meshdev_token');
     state.roomCode = '';
     state.token = '';
+    state.operatorToken = '';
     if (state.ws) {
       state.ws.close();
       state.ws = null;
@@ -346,10 +360,24 @@
     renderTasks();
   }
 
-  function connectWs() {
+  async function connectWs() {
     if (state.ws) state.ws.close();
+    let ticket;
+    try {
+      const res = await api(`/api/rooms/${encodeURIComponent(state.roomCode)}/ws-ticket`, {
+        method: 'POST',
+        body: '{}',
+      });
+      ticket = res.ticket;
+    } catch {
+      if (state.roomCode && state.token) {
+        clearTimeout(state.reconnectTimer);
+        state.reconnectTimer = setTimeout(() => void connectWs(), 2500);
+      }
+      return;
+    }
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${location.host}/ws?room=${encodeURIComponent(state.roomCode)}&token=${encodeURIComponent(state.token)}`;
+    const wsUrl = `${proto}//${location.host}/ws?room=${encodeURIComponent(state.roomCode)}&ticket=${encodeURIComponent(ticket)}`;
     const ws = new WebSocket(wsUrl);
     state.ws = ws;
 
@@ -374,6 +402,11 @@
         if (idx >= 0) state.agents[idx] = event.payload;
         else state.agents.push(event.payload);
         renderAgents();
+      } else if (event.type === 'agent.removed') {
+        state.agents = state.agents.filter((a) => a.agentId !== event.payload.agentId);
+        renderAgents();
+      } else if (event.type === 'room.emergency_stop') {
+        alert('Emergency STOP ALL triggered!');
       } else if (event.type === 'message.created') {
         if (!state.messages.some((m) => m.id === event.payload.id)) {
           state.messages.push(event.payload);
@@ -404,9 +437,10 @@
     });
   }
 
-  async function enterRoom(roomCode, token) {
+  async function enterRoom(roomCode, token, operatorToken = '') {
     state.roomCode = roomCode.trim().toUpperCase();
     state.token = token.trim();
+    state.operatorToken = operatorToken.trim();
     const snap = await api(`/api/rooms/${encodeURIComponent(state.roomCode)}`);
     saveSession();
     showAuthError('');
@@ -441,7 +475,7 @@
         mcpServers: {
           'meshdev-bridge': {
             command: 'node',
-            args: ['a:/ss/meshdev/packages/bridge-antigravity/dist/index.js'],
+            args: ['<path-to-meshdev>/packages/bridge-antigravity/dist/index.js'],
             env: {
               MESHDEV_HUB_URL: hubUrl,
               MESHDEV_ROOM: state.roomCode,
@@ -496,7 +530,7 @@
         method: 'POST',
         body: JSON.stringify({ name, mode, turnBudget }),
       });
-      await enterRoom(data.room.code, data.secret);
+      await enterRoom(data.room.code, data.secret, data.operatorSecret || '');
     } catch (err) {
       showAuthError(err.message);
     }
@@ -645,9 +679,10 @@
 
   // Boot
   applyLang();
-  const savedRoom = localStorage.getItem('meshdev_room');
-  const savedToken = localStorage.getItem('meshdev_token');
+  const savedRoom = sessionStorage.getItem('meshdev_room');
+  const savedToken = sessionStorage.getItem('meshdev_token');
+  const savedOpToken = sessionStorage.getItem('meshdev_op_token') || '';
   if (savedRoom && savedToken) {
-    enterRoom(savedRoom, savedToken).catch(() => clearSession());
+    enterRoom(savedRoom, savedToken, savedOpToken).catch(() => clearSession());
   }
 })();

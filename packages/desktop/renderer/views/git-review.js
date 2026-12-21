@@ -8,9 +8,9 @@ window.GitReviewView = {
     this.render(ctx);
   },
 
-  renderDiffHtml(diffRes, isEn = false) {
+  renderDiffHtml(diffRes, isEn = false, esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')) {
     if (!diffRes || !diffRes.ok) {
-      return `<div class="muted small">${diffRes?.error || (isEn ? 'Select a branch to inspect diffs.' : 'اختر فرعاً لعرض الفروقات.')}</div>`;
+      return `<div class="muted small">${esc(diffRes?.error || (isEn ? 'Select a branch to inspect diffs.' : 'اختر فرعاً لعرض الفروقات.'))}</div>`;
     }
     if (!diffRes.files.length) {
       return `<div class="muted small">${isEn ? 'No differences vs HEAD.' : 'لا توجد فروقات مقارنة بـ HEAD.'}</div>`;
@@ -20,7 +20,7 @@ window.GitReviewView = {
         const colored = f.diff
           .split(/\r?\n/)
           .map((line) => {
-            const safe = line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            const safe = esc(line);
             if (line.startsWith('+') && !line.startsWith('+++')) return `<div class="diff-add">${safe}</div>`;
             if (line.startsWith('-') && !line.startsWith('---')) return `<div class="diff-del">${safe}</div>`;
             if (line.startsWith('@@')) return `<div class="diff-hunk">${safe}</div>`;
@@ -29,7 +29,7 @@ window.GitReviewView = {
           .join('');
         return `
           <details class="diff-file" open>
-            <summary><span class="mono">${f.path}</span> <span class="tag ready">+${f.added}</span> <span class="tag err">-${f.removed}</span></summary>
+            <summary><span class="mono">${esc(f.path)}</span> <span class="tag ready">+${Number(f.added) || 0}</span> <span class="tag err">-${Number(f.removed) || 0}</span></summary>
             <div class="diff-body" dir="ltr">${colored}</div>
           </details>`;
       })
@@ -134,7 +134,7 @@ window.GitReviewView = {
           <h2>${isEn ? 'Visual Diff Inspector' : 'عارض فروقات الكود (Diff)'}</h2>
           <span class="muted small mono">${esc(this.lastDiff?.branch || '')}</span>
         </div>
-        <div id="diff-container">${this.renderDiffHtml(this.lastDiff, isEn)}</div>
+        <div id="diff-container">${this.renderDiffHtml(this.lastDiff, isEn, esc)}</div>
       </div>
     `;
 
@@ -247,11 +247,15 @@ window.GitReviewView = {
         if (!state.projectDir) return toast(isEn ? 'Select project folder first' : 'اختر مجلد المشروع أولاً');
         const res = await window.meshdev.gitMerge(state.projectDir, branch, false);
         if (!res.ok) return toast(res.output.slice(0, 140));
-        await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/tasks/${encodeURIComponent(taskId)}/merge`, {
-          method: 'POST',
-          body: '{}',
-        });
-        toast(`${isEn ? 'Merged' : 'تم دمج'} ${branch}!`);
+        try {
+          await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/tasks/${encodeURIComponent(taskId)}/merge`, {
+            method: 'POST',
+            body: '{}',
+          });
+          toast(`${isEn ? 'Merged' : 'تم دمج'} ${branch}!`);
+        } catch (err) {
+          toast(isEn ? `Merged locally, but failed to update Hub: ${err.message}` : `تم الدمج محلياً لكن فشل تحديث الغرفة: ${err.message}`);
+        }
         await this.refreshStatus(ctx);
       });
     });

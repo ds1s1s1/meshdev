@@ -17,7 +17,7 @@ import {
   type Message,
   type WsEvent,
 } from '@meshdev/protocol';
-import type { MeshEngine } from './engine.js';
+import { sanitizeRoomForClient, type AuthContext, type MeshEngine } from './engine.js';
 
 function textResult(data: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
@@ -31,17 +31,25 @@ function waitForAgentEvent(
   engine: MeshEngine,
   roomCode: string,
   agentId: string,
-  timeoutSeconds: number
+  timeoutSeconds: number,
+  signal?: AbortSignal
 ): Promise<WsEvent | null> {
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(null);
+      return;
+    }
     let done = false;
     const finish = (ev: WsEvent | null) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       engine.off('event', onEvent);
+      signal?.removeEventListener('abort', onAbort);
       resolve(ev);
     };
+
+    const onAbort = () => finish(null);
 
     const onEvent = (ev: WsEvent) => {
       if (ev.roomCode !== roomCode) return;
@@ -58,11 +66,26 @@ function waitForAgentEvent(
 
     const timer = setTimeout(() => finish(null), Math.max(1, timeoutSeconds) * 1000);
     engine.on('event', onEvent);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
-export function createHubMcpServer(engine: MeshEngine, roomCode: string): Server {
+export function createHubMcpServer(
+  engine: MeshEngine,
+  roomCode: string,
+  auth: AuthContext = { role: 'operator', agentId: null },
+  abortSignal?: AbortSignal
+): Server {
   const code = roomCode.toUpperCase();
+  const assertActor = (claimedAgentId: string, field = 'agentId') => {
+    if (auth.role === 'operator') return;
+    if (auth.role !== 'agent' || !auth.agentId) {
+      throw new Error('Forbidden: call mesh_join first and reconnect with your agentToken');
+    }
+    if (claimedAgentId !== auth.agentId) {
+      throw new Error(`Forbidden: ${field} "${claimedAgentId}" does not match authenticated agent "${auth.agentId}"`);
+    }
+  };
   const server = new Server(
     { name: 'meshdev-hub', version: '0.2.0' },
     { capabilities: { tools: {} } }
@@ -84,11 +107,12 @@ export function createHubMcpServer(engine: MeshEngine, roomCode: string): Server
       switch (name) {
         case 'mesh_join': {
           const parsed = MeshJoinInputSchema.parse(args);
-          const agent = engine.joinAgent(code, parsed);
+          const { agent, agentToken } = engine.joinAgentWithToken(code, parsed, auth);
           const snap = engine.getRoomSnapshot(code);
           return textResult({
             agent,
-            room: snap.room,
+            agentToken,
+            room: sanitizeRoomForClient(snap.room),
             agents: snap.agents,
             openTasks: snap.tasks.filter((t) => t.status !== 'done'),
             activePlans: snap.plans.filter((p) => p.status !== 'completed'),
@@ -98,12 +122,19 @@ export function createHubMcpServer(engine: MeshEngine, roomCode: string): Server
           });
         }
 
-        case 'mesh_send':
-          return textResult(engine.sendMessage(code, MeshSendInputSchema.parse(args)));
+        case 'mesh_send': {
+          const parsed = MeshSendInputSchema.parse(args);
+          if (parsed.msgType === 'human_directive' && auth.role !== 'operator') {
+            return errorResult('Forbidden: operator token required to send human_directive');
+          }
+          if (parsed.msgType !== 'human_directive') assertActor(parsed.senderId, 'senderId');
+          const sent = engine.sendMessage(code, parsed);
+          return textResult({ ...sent, room: sanitizeRoomForClient(sent.room) });
+        }
 
         case 'mesh_wait': {
           const parsed = MeshWaitInputSchema.parse(args);
-          const event = await waitForAgentEvent(engine, code, parsed.agentId, parsed.timeoutSeconds);
+          const event = await waitForAgentEvent(engine, code, parsed.agentId, parsed.timeoutSeconds, abortSignal);
           if (!event) return textResult({ timedOut: true, event: null });
           if (event.type === 'peer.wake' || event.type === 'human.directive') {
             const msg = event.payload as Message;
@@ -127,6 +158,7 @@ export function createHubMcpServer(engine: MeshEngine, roomCode: string): Server
           const parsed = MeshTasksInputSchema.parse(args);
           if (parsed.action === 'list') return textResult({ tasks: engine.listTasks(code) });
           if (parsed.action === 'create') {
+            if (auth.role === 'join') return errorResult('Forbidden: agentToken or operator token required');
             if (!parsed.title) return errorResult('title is required for action=create');
             return textResult({
               task: engine.createTask(code, {
@@ -136,26 +168,34 @@ export function createHubMcpServer(engine: MeshEngine, roomCode: string): Server
                 expectedFiles: parsed.expectedFiles,
                 assignedModel: parsed.assignedModel,
                 assignedEffort: parsed.assignedEffort,
-                createdBy: parsed.agentId,
+                createdBy: auth.role === 'agent' ? auth.agentId! : parsed.agentId,
               }),
             });
           }
           if (!parsed.taskId || !parsed.agentId) {
             return errorResult('taskId and agentId are required for action=claim');
           }
+          assertActor(parsed.agentId);
           return textResult({ task: engine.claimTask(code, parsed.taskId, parsed.agentId) });
         }
 
-        case 'mesh_submit':
-          return textResult(engine.submitTask(code, MeshSubmitInputSchema.parse(args)));
+        case 'mesh_submit': {
+          const parsed = MeshSubmitInputSchema.parse(args);
+          assertActor(parsed.agentId);
+          return textResult(engine.submitTask(code, parsed));
+        }
 
-        case 'mesh_review':
-          return textResult(engine.reviewTask(code, MeshReviewInputSchema.parse(args)));
+        case 'mesh_review': {
+          const parsed = MeshReviewInputSchema.parse(args);
+          assertActor(parsed.reviewerId, 'reviewerId');
+          return textResult(engine.reviewTask(code, parsed));
+        }
 
         case 'mesh_lock': {
           const parsed = MeshLockInputSchema.parse(args);
           if (parsed.action === 'list') return textResult({ locks: engine.listLocks(code) });
           if (!parsed.agentId) return errorResult('agentId is required for lock mutations');
+          assertActor(parsed.agentId);
           if (parsed.action === 'acquire') {
             if (!parsed.pattern) return errorResult('pattern is required for action=acquire');
             return textResult({
@@ -188,6 +228,7 @@ export function createHubMcpServer(engine: MeshEngine, roomCode: string): Server
           if (!parsed.agentId || !parsed.title || parsed.content === undefined) {
             return errorResult('agentId, title, and content are required for action=put');
           }
+          assertActor(parsed.agentId);
           return textResult({
             artifact: engine.putArtifact(code, {
               createdBy: parsed.agentId,
@@ -198,8 +239,11 @@ export function createHubMcpServer(engine: MeshEngine, roomCode: string): Server
           });
         }
 
-        case 'mesh_git_sync':
-          return textResult(engine.recordGitSync(code, MeshGitSyncInputSchema.parse(args)));
+        case 'mesh_git_sync': {
+          const parsed = MeshGitSyncInputSchema.parse(args);
+          assertActor(parsed.agentId);
+          return textResult(engine.recordGitSync(code, parsed));
+        }
 
         case 'mesh_plan': {
           const parsed = MeshPlanInputSchema.parse(args);
@@ -207,11 +251,18 @@ export function createHubMcpServer(engine: MeshEngine, roomCode: string): Server
           if (!parsed.planId) return errorResult('planId is required');
           if (parsed.action === 'propose') {
             if (!parsed.slices) return errorResult('slices array is required for action=propose');
+            if (auth.role !== 'operator') assertActor(parsed.agentId ?? '');
             return textResult({
-              plan: engine.proposePlan(code, parsed.planId, parsed.slices, parsed.agentId ?? 'squad'),
+              plan: engine.proposePlan(
+                code,
+                parsed.planId,
+                parsed.slices,
+                auth.role === 'agent' ? auth.agentId! : (parsed.agentId ?? 'squad')
+              ),
             });
           }
           if (!parsed.agentId) return errorResult('agentId is required for action=signoff');
+          assertActor(parsed.agentId);
           return textResult({
             plan: engine.signOffPlan(code, parsed.planId, parsed.agentId, parsed.approved !== false),
           });
@@ -225,10 +276,11 @@ export function createHubMcpServer(engine: MeshEngine, roomCode: string): Server
             return textResult(engine.getCompactAgentContext(code, parsed.agentId));
           }
           if (!parsed.title || !parsed.body) return errorResult('title and body are required for action=add');
+          if (auth.role !== 'operator') assertActor(parsed.agentId ?? '');
           return textResult({
             decision: engine.addDecision(code, {
-              authorId: parsed.agentId ?? 'agent',
-              authorName: parsed.agentId ?? 'agent',
+              authorId: auth.role === 'agent' ? auth.agentId! : (parsed.agentId ?? 'agent'),
+              authorName: auth.role === 'agent' ? auth.agentId! : (parsed.agentId ?? 'agent'),
               title: parsed.title,
               body: parsed.body,
               planId: parsed.planId,

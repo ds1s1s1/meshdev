@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; connect-src 'self' http: https: ws: wss:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self';"
+      content="default-src 'self'; connect-src 'self' http: https: ws: wss:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; form-action 'none'; base-uri 'none'; object-src 'none';"
     />
     <title>MeshDev V2</title>
     <link rel="stylesheet" href="./styles.css" />
@@ -493,7 +493,7 @@
                 <h2 data-i18n="live_discussion">النقاش الحي</h2>
                 <div class="search-wrap">
                   <input id="room-search" type="search" data-i18n-placeholder="search_ph" placeholder="ابحث في المحادثة..." />
-                  <button id="btn-clear-search" class="btn ghost sm hidden">✕</button>
+                  <button id="btn-clear-search" class="btn ghost sm hidden" aria-label="Clear search">✕</button>
                 </div>
               </div>
               <div id="room-messages" class="messages-scroll"></div>
@@ -661,7 +661,7 @@
       <div class="modal-box">
         <div class="surface-head">
           <h2 id="art-title">مرفق</h2>
-          <button id="btn-close-art" class="btn sm ghost">✕</button>
+          <button id="btn-close-art" class="btn sm ghost" aria-label="Close modal">✕</button>
         </div>
         <div id="art-meta" class="muted small" style="margin-bottom:8px"></div>
         <div id="art-image-wrap" class="hidden" style="text-align:center"><img id="art-image" style="max-width:100%;max-height:58vh;border-radius:10px" /></div>
@@ -669,7 +669,7 @@
       </div>
     </div>
 
-    <div id="toast" class="toast hidden"></div>
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
     <script src="./i18n.js"></script>
     <script src="./sound.js"></script>

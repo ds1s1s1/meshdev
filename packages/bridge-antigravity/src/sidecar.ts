@@ -1,6 +1,6 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import WebSocket from 'ws';
-import { formatPeerEnvelope, type Message, type WsEvent } from '@meshdev/protocol';
+import { formatMeshEventEnvelope, formatPeerEnvelope, isSafeCliToken, type Message, type WsEvent } from '@meshdev/protocol';
 
 const HUB_URL = (process.env.MESHDEV_HUB_URL || 'http://127.0.0.1:3847').replace(/\/+$/, '');
 const ROOM_CODE = (process.env.MESHDEV_ROOM || '').trim().toUpperCase();
@@ -17,13 +17,41 @@ if (!ROOM_CODE || !ROOM_TOKEN) {
 
 const queue: Array<{ title: string; envelope: string }> = [];
 let running = false;
+let activeChild: ChildProcess | null = null;
+
+function isLoopbackLsAddress(addr: string): boolean {
+  try {
+    const u = new URL(`http://${addr}`);
+    const h = u.hostname.toLowerCase();
+    return h === '127.0.0.1' || h === 'localhost' || h === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+function killTree(child: ChildProcess | null) {
+  if (!child?.pid) return;
+  try {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true });
+    } else {
+      child.kill('SIGTERM');
+    }
+  } catch {
+    // ignore
+  }
+}
 
 async function wakeViaConversationService(title: string, envelope: string): Promise<void> {
   const lsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
   const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
   if (!lsAddr || !csrf) {
     console.warn('[meshdev-agy-sidecar] ANTIGRAVITY_LS_ADDRESS/CSRF not set; falling back to notify mode.');
-    console.log(`\x07[MeshDev Wake] ${title}\n${envelope}\n`);
+    process.stdout.write(`\x07[MeshDev Wake] ${title}\n${envelope}\n\n`);
+    return;
+  }
+  if (!isLoopbackLsAddress(lsAddr)) {
+    console.error('[meshdev-agy-sidecar] Refusing to send CSRF token to non-loopback ANTIGRAVITY_LS_ADDRESS.');
     return;
   }
 
@@ -51,13 +79,13 @@ async function wakeViaConversationService(title: string, envelope: string): Prom
     console.error(`[meshdev-agy-sidecar] ConversationService HTTP ${res.status}`);
     return;
   }
-  console.log(`[meshdev-agy-sidecar] Triggered Antigravity conversation: ${title}`);
+  process.stdout.write(`[meshdev-agy-sidecar] Triggered Antigravity conversation: ${title}\n`);
 }
 
 function wakeViaAgyCli(envelope: string): Promise<void> {
   return new Promise((resolve) => {
     const args = ['-p', envelope];
-    if (CONVERSATION_ID) {
+    if (CONVERSATION_ID && isSafeCliToken(CONVERSATION_ID)) {
       args.push('--conversation', CONVERSATION_ID);
     }
     const child = spawn(AGY_BIN, args, {
@@ -65,11 +93,16 @@ function wakeViaAgyCli(envelope: string): Promise<void> {
       shell: false,
       env: process.env,
     });
+    activeChild = child;
     child.on('error', (err) => {
       console.error('[meshdev-agy-sidecar] agy spawn error:', err.message);
+      activeChild = null;
       resolve();
     });
-    child.on('close', () => resolve());
+    child.on('close', () => {
+      activeChild = null;
+      resolve();
+    });
   });
 }
 
@@ -83,7 +116,7 @@ async function drainQueue() {
     } else if (WAKE_MODE === 'agy-cli') {
       await wakeViaAgyCli(item.envelope);
     } else {
-      console.log(`\x07[MeshDev Notify] ${item.title}\n${item.envelope}\n`);
+      process.stdout.write(`\x07[MeshDev Notify] ${item.title}\n${item.envelope}\n\n`);
     }
   }
   running = false;
@@ -91,11 +124,11 @@ async function drainQueue() {
 
 function connect() {
   const wsBase = HUB_URL.replace(/^http/i, 'ws');
-  const url = `${wsBase}/ws?room=${encodeURIComponent(ROOM_CODE)}&token=${encodeURIComponent(ROOM_TOKEN)}&agentId=${encodeURIComponent(AGENT_ID)}`;
-  const ws = new WebSocket(url);
+  const url = `${wsBase}/ws?room=${encodeURIComponent(ROOM_CODE)}&agentId=${encodeURIComponent(AGENT_ID)}`;
+  const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${ROOM_TOKEN}` } });
 
   ws.on('open', () => {
-    console.log(`[meshdev-agy-sidecar] Connected to ${ROOM_CODE} (mode=${WAKE_MODE})`);
+    process.stdout.write(`[meshdev-agy-sidecar] Connected to ${ROOM_CODE} (mode=${WAKE_MODE})\n`);
   });
 
   ws.on('message', (raw) => {
@@ -103,6 +136,13 @@ function connect() {
     try {
       ev = JSON.parse(String(raw)) as WsEvent;
     } catch {
+      return;
+    }
+    if (ev.type === 'room.emergency_stop') {
+      queue.length = 0;
+      killTree(activeChild);
+      activeChild = null;
+      console.warn('[meshdev-agy-sidecar] Emergency STOP ALL received — halted.');
       return;
     }
     if (ev.type === 'peer.wake' || ev.type === 'human.directive') {
@@ -118,19 +158,26 @@ function connect() {
         body: msg.body,
       });
       queue.push({ title: `MeshDev ${msg.msgType} from ${msg.senderName}`, envelope });
+      if (queue.length > 20) queue.shift();
       void drainQueue();
     } else if (ev.type === 'task.unblocked') {
       const payload = ev.payload as { task: { id: string; title: string }; unblockedBy: string };
       queue.push({
         title: `Task ${payload.task.id} unblocked`,
-        envelope: `Task ${payload.task.id} (${payload.task.title}) is now READY after ${payload.unblockedBy} was approved.`,
+        envelope: formatMeshEventEnvelope(
+          ROOM_CODE,
+          'task.unblocked',
+          { task: payload.task.id },
+          `Task ${payload.task.id} (${payload.task.title}) is now READY after ${payload.unblockedBy} was approved.`
+        ),
       });
+      if (queue.length > 20) queue.shift();
       void drainQueue();
     }
   });
 
   ws.on('close', () => {
-    console.log('[meshdev-agy-sidecar] Disconnected; reconnecting in 3s...');
+    process.stdout.write('[meshdev-agy-sidecar] Disconnected; reconnecting in 3s...\n');
     setTimeout(connect, 3000);
   });
 

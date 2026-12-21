@@ -16,7 +16,7 @@ if (!ROOM_CODE || !ROOM_TOKEN) {
 
 let staged = [];
 try {
-  const output = execFileSync('git', ['diff', '--cached', '--name-only'], { encoding: 'utf8' });
+  const output = execFileSync('git', ['-c', 'core.quotepath=false', 'diff', '--cached', '--name-only'], { encoding: 'utf8' });
   staged = output
     .split(/\r?\n/)
     .map((s) => s.trim())

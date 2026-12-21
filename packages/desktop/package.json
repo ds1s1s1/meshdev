@@ -3,6 +3,7 @@
   "productName": "MeshDev",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "author": "MeshDev Contributors",
   "license": "MIT",
   "description": "Zero-terminal desktop studio connecting 1 Antigravity lead with 3-5+ Claude Code teammates via official subscriptions — no API keys, shared Plan Studio, file locks, and visual Git diff review.",
@@ -18,12 +19,12 @@
     "@meshdev/protocol": "*"
   },
   "devDependencies": {
-    "electron": "38.8.6",
+    "electron": "45.8.2",
     "electron-builder": "^26.0.12",
     "esbuild": "^0.25.0"
   },
   "build": {
-    "electronVersion": "38.8.6",
+    "electronVersion": "45.8.2",
     "appId": "dev.meshdev.desktop",
     "productName": "MeshDev",
     "directories": {
@@ -38,7 +39,9 @@
       "renderer/**",
       "package.json",
       "!**/*.map",
-      "!**/*.d.ts"
+      "!**/*.d.ts",
+      "!**/src/**",
+      "!**/tsconfig.json"
     ],
     "extraResources": [
       {

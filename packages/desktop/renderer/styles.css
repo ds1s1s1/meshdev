@@ -525,7 +525,7 @@ html[dir='ltr'] .hero-copy h1 {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #4b5563;
+  background: #6b7280;
   flex-shrink: 0;
 }
 
@@ -1552,6 +1552,8 @@ html[dir='ltr'] .hero-copy h1 {
 
 .modal-box {
   width: min(760px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
   background: var(--panel);
   border: 1px solid var(--line-strong);
   border-radius: 16px;
@@ -1597,7 +1599,7 @@ html[dir='ltr'] .toast {
 }
 
 .tb-stop-btn {
-  background: var(--stop);
+  background: #b91c1c;
   color: #fff;
   border: 0;
   border-radius: 999px;
@@ -1716,7 +1718,9 @@ html[dir='ltr'] .toast {
 .compact-input { flex: 1; min-width: 180px; padding: 6px 10px !important; font-size: 0.84rem; }
 
 .diff-file { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; overflow: hidden; }
-.diff-file summary { padding: 8px 12px; cursor: pointer; background: var(--inset); display: flex; align-items: center; gap: 8px; font-size: 0.82rem; }
+.diff-file summary { padding: 8px 12px; cursor: pointer; background: var(--inset); display: flex; align-items: center; gap: 8px; font-size: 0.82rem; list-style: none; }
+.diff-file summary::before { content: '▸'; color: var(--muted); transition: transform 0.15s ease; }
+.diff-file[open] summary::before { transform: rotate(90deg); }
 .diff-body { font-family: var(--mono); font-size: 0.74rem; overflow-x: auto; padding: 6px 0; }
 .diff-add { background: rgba(56, 211, 153, 0.14); color: #86efac; padding: 0 10px; white-space: pre; }
 .diff-del { background: rgba(239, 100, 97, 0.14); color: #fca5a5; padding: 0 10px; white-space: pre; }

@@ -26,6 +26,7 @@ export function openMeshDatabase(dbPath: string): DatabaseSync {
       code TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       secret TEXT NOT NULL,
+      operator_secret TEXT,
       mode TEXT NOT NULL DEFAULT 'plan',
       status TEXT NOT NULL DEFAULT 'active',
       turn_budget INTEGER NOT NULL DEFAULT 8,
@@ -61,6 +62,7 @@ export function openMeshDatabase(dbPath: string): DatabaseSync {
       git_commit TEXT,
       status TEXT NOT NULL DEFAULT 'online',
       last_seen_at TEXT NOT NULL,
+      agent_token TEXT,
       PRIMARY KEY (room_code, agent_id),
       FOREIGN KEY (room_code) REFERENCES rooms(code) ON DELETE CASCADE
     );
@@ -89,6 +91,12 @@ export function openMeshDatabase(dbPath: string): DatabaseSync {
       msg_type,
       body
     );
+
+    CREATE TRIGGER IF NOT EXISTS trg_messages_delete_fts
+    AFTER DELETE ON messages
+    BEGIN
+      DELETE FROM messages_fts WHERE msg_id = old.id;
+    END;
 
     CREATE TABLE IF NOT EXISTS tasks (
       room_code TEXT NOT NULL,
@@ -187,6 +195,7 @@ export function openMeshDatabase(dbPath: string): DatabaseSync {
   ensureColumn(db, 'rooms', 'webhook_url', 'webhook_url TEXT');
   ensureColumn(db, 'rooms', 'webhook_type', "webhook_type TEXT NOT NULL DEFAULT 'none'");
   ensureColumn(db, 'rooms', 'telegram_chat_id', 'telegram_chat_id TEXT');
+  ensureColumn(db, 'rooms', 'operator_secret', 'operator_secret TEXT');
 
   ensureColumn(db, 'agents', 'color', "color TEXT NOT NULL DEFAULT '#5EA6FF'");
   ensureColumn(db, 'agents', 'is_lead', 'is_lead INTEGER NOT NULL DEFAULT 0');
@@ -197,6 +206,7 @@ export function openMeshDatabase(dbPath: string): DatabaseSync {
   ensureColumn(db, 'agents', 'turns_used', 'turns_used INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'agents', 'turn_budget', 'turn_budget INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'agents', 'cooldown_until', 'cooldown_until TEXT');
+  ensureColumn(db, 'agents', 'agent_token', 'agent_token TEXT');
 
   ensureColumn(db, 'messages', 'model', 'model TEXT');
   ensureColumn(db, 'messages', 'effort', 'effort TEXT');

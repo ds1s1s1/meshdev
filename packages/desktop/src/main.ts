@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, shell, Tray } from 'electron';
 import { z } from 'zod';
 import { startHubServer, type HubHandle } from '../../hub/src/server.js';
-import { decodeInviteCode, encodeInviteCode, RoomModeSchema } from '@meshdev/protocol';
+import { decodeInviteCode, encodeInviteCode, RoomModeSchema, SafeCliTokenSchema } from '@meshdev/protocol';
 import { AgentRunnerController, launchClaudeInteractiveWindow } from './agent-runner.js';
 import { runHealthDoctor } from './doctor.js';
 import {
@@ -28,6 +28,24 @@ import {
 } from './system.js';
 
 const IS_SMOKE_TEST = process.argv.includes('--smoke-test');
+const RENDERER_ORIGIN = 'meshdev://app';
+const RENDERER_URL = `${RENDERER_ORIGIN}/index.html`;
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'meshdev',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+  },
+]);
+
+const RENDERER_MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+};
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -45,15 +63,64 @@ function getIconPath(): string {
   return candidates.find((p) => fs.existsSync(p)) || candidates[0];
 }
 
+const HttpUrlSchema = z
+  .string()
+  .url()
+  .max(300)
+  .refine((u) => /^https?:\/\//i.test(u), 'URL must use http:// or https://');
+
 function getBridgesDir(): string {
   if (app.isPackaged) {
-    return path.join(process.resourcesPath, 'bridges');
+    const srcDir = path.join(process.resourcesPath, 'bridges');
+    const persistDir = path.join(app.getPath('userData'), 'bridges');
+    try {
+      fs.mkdirSync(persistDir, { recursive: true });
+      fs.cpSync(srcDir, persistDir, { recursive: true, force: true });
+      return persistDir;
+    } catch (err) {
+      if (fs.existsSync(path.join(persistDir, 'claude-channel.mjs'))) {
+        console.warn('[meshdev-main] Bridge sync failed; reusing existing persisted bridges:', err);
+        return persistDir;
+      }
+      throw new Error(`Failed to persist bridges to ${persistDir}: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
   return path.join(__dirname, '..', 'resources', 'bridges');
 }
 
-function getRendererPath(): string {
-  return path.join(__dirname, '..', 'renderer', 'index.html');
+function getRendererDir(): string {
+  return path.resolve(__dirname, '..', 'renderer');
+}
+
+function registerRendererProtocol() {
+  const rendererDir = getRendererDir();
+  protocol.handle('meshdev', async (request) => {
+    let reqUrl: URL;
+    let pathname: string;
+    try {
+      reqUrl = new URL(request.url);
+      pathname = decodeURIComponent(reqUrl.pathname);
+    } catch {
+      return new Response('Bad Request', { status: 400 });
+    }
+    if (reqUrl.hostname !== 'app') {
+      return new Response('Forbidden', { status: 403 });
+    }
+    const relPath = pathname === '/' || pathname === '' ? 'index.html' : pathname.replace(/^\/+/, '');
+    const target = path.resolve(rendererDir, relPath);
+    if (!target.startsWith(rendererDir + path.sep)) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+      return new Response('Not Found', { status: 404 });
+    }
+    const data = await fs.promises.readFile(target);
+    const ext = path.extname(target).toLowerCase();
+    return new Response(data, {
+      status: 200,
+      headers: { 'Content-Type': RENDERER_MIME_TYPES[ext] ?? 'application/octet-stream' },
+    });
+  });
 }
 
 function sendToRenderer(channel: string, payload: unknown) {
@@ -110,7 +177,7 @@ function createWindow(showOnReady = true): BrowserWindow {
   });
 
   win.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith('file://')) {
+    if (url !== RENDERER_URL) {
       event.preventDefault();
       if (/^https:\/\//i.test(url)) void shell.openExternal(url);
     }
@@ -130,7 +197,7 @@ function createWindow(showOnReady = true): BrowserWindow {
     if (showOnReady) win.show();
   });
 
-  void win.loadFile(getRendererPath());
+  void win.loadURL(RENDERER_URL);
   return win;
 }
 
@@ -188,9 +255,13 @@ function registerIpcHandlers() {
     return true;
   });
   ipcMain.handle('window:close', () => {
-    isQuitting = true;
+    if (!tray) {
+      isQuitting = true;
+      mainWindow?.close();
+      app.quit();
+      return;
+    }
     mainWindow?.close();
-    app.quit();
   });
   ipcMain.handle('window:is-maximized', () => mainWindow?.isMaximized() ?? false);
 
@@ -199,16 +270,18 @@ function registerIpcHandlers() {
     const schema = z.object({
       role: z.enum(['host', 'guest']).nullable().optional(),
       lang: z.enum(['ar', 'en']).optional(),
-      hubUrl: z.string().max(300).optional(),
+      hubUrl: HttpUrlSchema.optional(),
       roomCode: z.string().max(32).optional(),
       token: z.string().max(256).optional(),
+      operatorToken: z.string().max(256).optional(),
+      agentToken: z.string().max(256).optional(),
       roomName: z.string().max(120).optional(),
       projectDir: z.string().max(500).optional(),
       displayName: z.string().max(64).optional(),
-      agentId: z.string().max(64).optional(),
+      agentId: SafeCliTokenSchema.optional(),
       squadRole: z.string().max(32).optional(),
-      model: z.string().max(64).optional(),
-      effort: z.string().max(24).optional(),
+      model: SafeCliTokenSchema.optional(),
+      effort: SafeCliTokenSchema.optional(),
       port: z.number().int().min(1024).max(65535).optional(),
       advancedMode: z.boolean().optional(),
       muted: z.boolean().optional(),
@@ -216,13 +289,16 @@ function registerIpcHandlers() {
       savedRooms: z
         .array(
           z.object({
-            hubUrl: z.string(),
-            roomCode: z.string(),
-            token: z.string(),
-            roomName: z.string(),
+            hubUrl: HttpUrlSchema,
+            roomCode: z.string().max(32),
+            token: z.string().max(256),
+            operatorToken: z.string().max(256).optional(),
+            agentToken: z.string().max(256).optional(),
+            roomName: z.string().max(120),
             role: z.enum(['host', 'guest']),
           })
         )
+        .max(12)
         .optional(),
       customPrompts: z.array(z.string().max(400)).max(20).optional(),
     });
@@ -254,7 +330,7 @@ function registerIpcHandlers() {
     const dbPath = path.join(app.getPath('userData'), 'data', 'meshdev.sqlite');
     hubHandle = await startHubServer({
       port: parsed.port ?? 3847,
-      host: parsed.bindAll === false ? '127.0.0.1' : '0.0.0.0',
+      host: parsed.bindAll === true ? '0.0.0.0' : '127.0.0.1',
       dbPath,
     });
     return {
@@ -289,7 +365,7 @@ function registerIpcHandlers() {
 
     if (!hubHandle) {
       const dbPath = path.join(app.getPath('userData'), 'data', 'meshdev.sqlite');
-      hubHandle = await startHubServer({ port: 3847, host: '0.0.0.0', dbPath });
+      hubHandle = await startHubServer({ port: 3847, host: '127.0.0.1', dbPath });
     }
     const created = hubHandle.engine.createRoom(parsed);
     return { ...created, hubUrl: hubHandle.url, port: hubHandle.port };
@@ -297,7 +373,7 @@ function registerIpcHandlers() {
 
   ipcMain.handle('invite:encode', (_ev, rawPayload) => {
     const schema = z.object({
-      hubUrl: z.string().url(),
+      hubUrl: HttpUrlSchema,
       roomCode: z.string().min(3).max(32),
       token: z.string().min(6).max(256),
       roomName: z.string().max(120).optional(),
@@ -317,7 +393,7 @@ function registerIpcHandlers() {
   ipcMain.handle('doctor:run', (_ev, rawOpts) => {
     const parsed = z
       .object({
-        hubUrl: z.string().min(1),
+        hubUrl: HttpUrlSchema,
         roomCode: z.string().optional(),
         token: z.string().optional(),
         projectDir: z.string().optional(),
@@ -362,7 +438,9 @@ function registerIpcHandlers() {
 
   ipcMain.handle('system:open-folder', (_ev, rawDir) => {
     const dir = z.string().min(1).parse(rawDir);
-    if (!fs.existsSync(dir)) throw new Error('Folder does not exist');
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+      throw new Error('Target path is not an existing directory');
+    }
     return shell.openPath(dir);
   });
 
@@ -370,13 +448,14 @@ function registerIpcHandlers() {
     const parsed = z
       .object({
         defaultName: z.string().min(1).max(120),
-        content: z.string(),
+        content: z.string().max(5 * 1024 * 1024),
         format: z.enum(['md', 'html']),
       })
       .parse(rawOpts);
+    const safeName = path.basename(parsed.defaultName).replace(/[^A-Za-z0-9._-]/g, '_');
     const res = await dialog.showSaveDialog(mainWindow ?? undefined!, {
       title: 'حفظ تقرير الجلسة',
-      defaultPath: parsed.defaultName,
+      defaultPath: safeName || `meshdev-report.${parsed.format}`,
       filters: [{ name: parsed.format.toUpperCase(), extensions: [parsed.format] }],
     });
     if (res.canceled || !res.filePath) return { saved: false };
@@ -397,10 +476,11 @@ function registerIpcHandlers() {
     const parsed = z
       .object({
         projectDir: z.string().min(1),
-        hubUrl: z.string().url(),
+        hubUrl: HttpUrlSchema,
         roomCode: z.string().min(3).max(32),
         token: z.string().min(6).max(256),
-        agentId: z.string().min(1).max(64).default('claude-pc2'),
+        agentToken: z.string().min(6).max(256).optional(),
+        agentId: SafeCliTokenSchema.default('claude-pc2'),
         owner: z.string().min(1).max(64).default('friend'),
         installGitHook: z.boolean().default(true),
       })
@@ -413,6 +493,7 @@ function registerIpcHandlers() {
       hubUrl: parsed.hubUrl,
       roomCode: parsed.roomCode,
       token: parsed.token,
+      agentToken: parsed.agentToken,
       agentId: parsed.agentId,
       owner: parsed.owner,
       bridgesDir,
@@ -427,10 +508,11 @@ function registerIpcHandlers() {
   ipcMain.handle('setup:antigravity', (_ev, rawOpts) => {
     const parsed = z
       .object({
-        hubUrl: z.string().url(),
+        hubUrl: HttpUrlSchema,
         roomCode: z.string().min(3).max(32),
         token: z.string().min(6).max(256),
-        agentId: z.string().min(1).max(64).default('antigravity-pc1'),
+        agentToken: z.string().min(6).max(256).optional(),
+        agentId: SafeCliTokenSchema.default('antigravity-pc1'),
         owner: z.string().min(1).max(64).default('host'),
       })
       .parse(rawOpts);
@@ -467,34 +549,36 @@ function registerIpcHandlers() {
     const parsed = z
       .object({
         mode: z.enum(['claude', 'antigravity', 'antigravity-notify']),
-        hubUrl: z.string().url(),
+        hubUrl: HttpUrlSchema,
         roomCode: z.string().min(3).max(32),
         token: z.string().min(6).max(256),
-        agentId: z.string().min(1).max(64),
+        agentId: SafeCliTokenSchema,
         projectDir: z.string().optional(),
-        sessionId: z.string().optional(),
-        model: z.string().max(64).optional(),
-        effort: z.string().max(24).optional(),
+        sessionId: SafeCliTokenSchema.optional(),
+        model: SafeCliTokenSchema.optional(),
+        effort: SafeCliTokenSchema.optional(),
         autoCheckpoint: z.boolean().optional(),
       })
       .parse(rawOpts);
     return runner!.start(parsed);
   });
   ipcMain.handle('agent:stop', () => runner!.stop());
-  ipcMain.handle('agent:emergency-stop', (_ev, reason) => runner!.emergencyKill(reason));
+  ipcMain.handle('agent:emergency-stop', (_ev, reason) =>
+    runner!.emergencyKill(z.string().max(300).optional().parse(reason))
+  );
   ipcMain.handle('agent:status', () => runner!.getStatus());
 
   ipcMain.handle('agent:launch-claude', (_ev, rawOpts) => {
     const parsed = z
       .object({
         projectDir: z.string().min(1),
-        hubUrl: z.string().url(),
+        hubUrl: HttpUrlSchema,
         roomCode: z.string().min(3).max(32),
         token: z.string().min(6).max(256),
-        agentId: z.string().min(1).max(64),
+        agentId: SafeCliTokenSchema,
         owner: z.string().min(1).max(64),
-        model: z.string().max(64).optional(),
-        effort: z.string().max(24).optional(),
+        model: SafeCliTokenSchema.optional(),
+        effort: SafeCliTokenSchema.optional(),
       })
       .parse(rawOpts);
     launchClaudeInteractiveWindow(parsed);
@@ -579,7 +663,14 @@ async function runSmokeTest() {
     );
     if (!bridgeOk) throw new Error('window.meshdev V2 preload bridge missing');
 
-    console.log(
+    const originCheck = (await win.webContents.executeJavaScript(
+      `(async () => { const r = await fetch(${JSON.stringify(`${smokeHub.url}/health`)}); return { origin: window.location.origin, healthOk: r.ok }; })()`
+    )) as { origin: string; healthOk: boolean };
+    if (originCheck.origin !== RENDERER_ORIGIN || !originCheck.healthOk) {
+      throw new Error(`Unexpected renderer origin/CORS check: ${JSON.stringify(originCheck)}`);
+    }
+
+    process.stdout.write(
       JSON.stringify({
         ok: true,
         marker: 'SMOKE_TEST_OK',
@@ -587,10 +678,11 @@ async function runSmokeTest() {
         electron: process.versions.electron,
         node: process.versions.node,
         bridgeOk,
+        rendererOrigin: originCheck.origin,
         doctorChecks: doc.checks.length,
         qrBytes: qrSvg.length,
         planTasks: approved.tasks.length,
-      })
+      }) + '\n'
     );
     win.destroy();
   } finally {
@@ -621,6 +713,7 @@ if (!IS_SMOKE_TEST) {
 }
 
 app.whenReady().then(async () => {
+  registerRendererProtocol();
   registerIpcHandlers();
   if (IS_SMOKE_TEST) {
     try {

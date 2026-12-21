@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { normalizeRepoPath } from '@meshdev/protocol';
 import path from 'node:path';
 
@@ -20,14 +21,35 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function toRepoRelative(filePath: string): string {
+function resolveRealPathNearestAncestor(targetPath: string): string {
+  const missing: string[] = [];
+  let current = path.resolve(targetPath);
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    missing.unshift(path.basename(current));
+    current = parent;
+  }
+  const realBase = fs.existsSync(current) ? fs.realpathSync(current) : current;
+  return missing.length > 0 ? path.join(realBase, ...missing) : realBase;
+}
+
+function toRepoRelative(filePath: string): string | null {
   const raw = filePath.trim();
   if (!path.isAbsolute(raw)) {
     return normalizeRepoPath(raw);
   }
-  const rel = path.relative(REPO_ROOT, raw);
-  if (rel.startsWith('..')) {
-    return normalizeRepoPath(path.basename(raw));
+  let resolvedTarget = raw;
+  let resolvedRoot = REPO_ROOT;
+  try {
+    resolvedTarget = resolveRealPathNearestAncestor(raw);
+    resolvedRoot = resolveRealPathNearestAncestor(REPO_ROOT);
+  } catch {
+    // fallback to provided path
+  }
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  if (!rel || rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') || path.isAbsolute(rel)) {
+    return null;
   }
   return normalizeRepoPath(rel);
 }
@@ -60,12 +82,13 @@ async function main() {
     process.exit(0);
   }
 
-  let repoPath: string;
+  let repoPath: string | null;
   try {
     repoPath = toRepoRelative(target);
   } catch {
     process.exit(0);
   }
+  if (!repoPath) process.exit(0);
 
   try {
     const res = await fetch(`${HUB_URL}/api/rooms/${encodeURIComponent(ROOM_CODE)}/locks/check`, {

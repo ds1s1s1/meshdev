@@ -1,7 +1,14 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import WebSocket from 'ws';
-import { formatPeerEnvelope, type Message, type WsEvent } from '@meshdev/protocol';
+import {
+  formatMeshEventEnvelope,
+  formatPeerEnvelope,
+  isSafeCliToken,
+  type Message,
+  type WsEvent,
+} from '@meshdev/protocol';
 import { createSafetyCheckpoint } from './git-ops.js';
 
 export interface AgentRunnerOptions {
@@ -40,33 +47,89 @@ interface QueueItem {
   effort?: string | null;
 }
 
-const RATE_LIMIT_RE = /429|rate.?limit|5.?hour|quota.?exceeded|usage.?limit/i;
+// Strict rate-limit patterns so "line 429", "port 1429", or "timeout after 5 hours" never false-trigger cooldown.
+const RATE_LIMIT_RE =
+  /\b(?:HTTP[/\s]+429|status["']?\s*[:=]\s*429|rate[_\s-]?limit(?:ed)?|quota[_\s-]?exceeded|usage[_\s-]?limit\s+reached|too\s+many\s+requests)\b/i;
 
-function resolveWindowsBinary(binName: string): Promise<{ file: string; prefixArgs: string[]; viaShim: boolean; found: boolean }> {
+const MAX_QUEUE_LEN = 20;
+
+function killProcessTree(proc: ChildProcess | null) {
+  if (!proc?.pid) return;
+  try {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/pid', String(proc.pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true });
+    } else {
+      proc.kill('SIGTERM');
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Resolves a CLI binary on Windows without invoking cmd.exe whenever possible.
+ * For npm `.cmd` shims, extracts the underlying `.js` entry script and runs `node.exe` directly
+ * to completely eliminate BatBadBut (CVE-2024-27980) cmd.exe argument parsing.
+ */
+function resolveWindowsBinary(
+  binName: string
+): Promise<{ file: string; prefixArgs: string[]; viaShim: boolean; found: boolean }> {
   if (process.platform !== 'win32') {
     return Promise.resolve({ file: binName, prefixArgs: [], viaShim: false, found: true });
   }
   return new Promise((resolve) => {
     try {
-      execFile('where.exe', [binName], { timeout: 2500, windowsHide: true }, (err, stdout) => {
-        const lines = !err
-          ? String(stdout || '')
-              .split(/\r?\n/)
-              .map((l) => l.trim())
-              .filter(Boolean)
-          : [];
-        const exePath = lines.find((p) => /\.exe$/i.test(p));
-        if (exePath) {
-          resolve({ file: exePath, prefixArgs: [], viaShim: false, found: true });
-          return;
+      execFile(
+        'where.exe',
+        [binName],
+        { timeout: 2500, windowsHide: true, cwd: process.env.SystemRoot || undefined },
+        (err, stdout) => {
+          const lines = !err
+            ? String(stdout || '')
+                .split(/\r?\n/)
+                .map((l) => l.trim())
+                .filter(Boolean)
+            : [];
+          const exePath = lines.find((p) => /\.exe$/i.test(p));
+          if (exePath) {
+            resolve({ file: exePath, prefixArgs: [], viaShim: false, found: true });
+            return;
+          }
+          const shimPath = lines.find((p) => /\.(cmd|bat)$/i.test(p));
+          if (shimPath) {
+            try {
+              const shimText = fs.readFileSync(shimPath, 'utf8');
+              const dp0 = path.dirname(shimPath);
+              const jsMatch = /["']?%~?dp0%?\\([^"'\r\n]+\.(?:js|mjs|cjs))["']?/i.exec(shimText);
+              if (jsMatch) {
+                const entryScript = path.resolve(dp0, jsMatch[1].replace(/\\/g, path.sep));
+                if (fs.existsSync(entryScript)) {
+                  execFile(
+                    'where.exe',
+                    ['node'],
+                    { timeout: 2500, windowsHide: true, cwd: process.env.SystemRoot || undefined },
+                    (nErr, nOut) => {
+                      const nodeExe = !nErr
+                        ? String(nOut || '')
+                            .split(/\r?\n/)
+                            .map((l) => l.trim())
+                            .find((p) => /\.exe$/i.test(p))
+                        : undefined;
+                      resolve({ file: nodeExe || 'node.exe', prefixArgs: [entryScript], viaShim: false, found: true });
+                    }
+                  );
+                  return;
+                }
+              }
+            } catch {
+              // fall through to cmd.exe shim with strict allowlisted args
+            }
+            resolve({ file: 'cmd.exe', prefixArgs: ['/d', '/c', shimPath], viaShim: true, found: true });
+            return;
+          }
+          resolve({ file: binName, prefixArgs: [], viaShim: false, found: false });
         }
-        const shimPath = lines.find((p) => /\.(cmd|bat)$/i.test(p));
-        if (shimPath) {
-          resolve({ file: 'cmd.exe', prefixArgs: ['/d', '/c', shimPath], viaShim: true, found: true });
-          return;
-        }
-        resolve({ file: binName, prefixArgs: [], viaShim: false, found: false });
-      });
+      );
     } catch {
       resolve({ file: binName, prefixArgs: [], viaShim: false, found: false });
     }
@@ -97,6 +160,16 @@ export class AgentRunnerController {
     this.onStatus(this.getStatus());
   }
 
+  private pushQueue(item: QueueItem) {
+    if (this.queue.length >= MAX_QUEUE_LEN) {
+      this.queue.shift();
+      this.log('warn', `Queue cap (${MAX_QUEUE_LEN}) reached — dropped oldest pending task.`);
+    }
+    this.queue.push(item);
+    this.emitStatus();
+    void this.drainQueue();
+  }
+
   private async postHub(pathSuffix: string, body: Record<string, unknown>) {
     if (!this.opts) return;
     try {
@@ -107,6 +180,7 @@ export class AgentRunnerController {
           Authorization: `Bearer ${this.opts.token}`,
         },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(8000),
       });
     } catch {
       // ignore transient activity update failures
@@ -126,6 +200,11 @@ export class AgentRunnerController {
   }
 
   start(opts: AgentRunnerOptions): AgentRunnerStatus {
+    if (opts.model && !isSafeCliToken(opts.model)) throw new Error('Invalid model identifier');
+    if (opts.effort && !isSafeCliToken(opts.effort)) throw new Error('Invalid effort identifier');
+    if (opts.sessionId && !isSafeCliToken(opts.sessionId)) throw new Error('Invalid session identifier');
+    if (!isSafeCliToken(opts.agentId)) throw new Error('Invalid agentId identifier');
+
     this.stop();
     this.opts = opts;
     this.running = true;
@@ -145,14 +224,21 @@ export class AgentRunnerController {
   }
 
   emergencyKill(reason = 'STOP ALL'): AgentRunnerStatus {
+    this.running = false;
+    this.connected = false;
     this.queue = [];
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.activeProc) {
-      try {
-        this.activeProc.kill();
-      } catch {
-        // ignore
-      }
+      killProcessTree(this.activeProc);
       this.activeProc = null;
+    }
+    if (this.ws) {
+      this.ws.removeAllListeners();
+      this.ws.close();
+      this.ws = null;
     }
     this.busy = false;
     this.log('error', `إيقاف طوارئ: ${reason}`);
@@ -170,14 +256,11 @@ export class AgentRunnerController {
       this.reconnectTimer = null;
     }
     if (this.activeProc) {
-      try {
-        this.activeProc.kill();
-      } catch {
-        // ignore
-      }
+      killProcessTree(this.activeProc);
       this.activeProc = null;
     }
     if (this.ws) {
+      this.ws.removeAllListeners();
       this.ws.close();
       this.ws = null;
     }
@@ -190,18 +273,16 @@ export class AgentRunnerController {
       this.log('warn', 'شغّل المساعد التلقائي أولاً قبل إرسال أمر تنفيذ.');
       return;
     }
-    this.queue.push({ title, envelope, model, effort });
-    this.emitStatus();
-    void this.drainQueue();
+    this.pushQueue({ title, envelope, model, effort });
   }
 
   private connectWs() {
     if (!this.running || !this.opts) return;
     const { hubUrl, roomCode, token, agentId } = this.opts;
     const wsBase = hubUrl.replace(/\/+$/, '').replace(/^http/i, 'ws');
-    const url = `${wsBase}/ws?room=${encodeURIComponent(roomCode)}&token=${encodeURIComponent(token)}&agentId=${encodeURIComponent(agentId)}`;
+    const url = `${wsBase}/ws?room=${encodeURIComponent(roomCode)}&agentId=${encodeURIComponent(agentId)}`;
 
-    const socket = new WebSocket(url);
+    const socket = new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } });
     this.ws = socket;
 
     socket.on('open', () => {
@@ -234,25 +315,35 @@ export class AgentRunnerController {
           effort?: string | null;
           tasks?: Array<{ id: string; title: string; description?: string; expectedFiles?: string[] }>;
         };
-        const chosenModel = p.model || this.opts.model || '';
-        const chosenEffort = p.effort || this.opts.effort || '';
+        const rawModel = (p.model || this.opts.model || '').trim();
+        const rawEffort = (p.effort || this.opts.effort || '').trim();
+        const chosenModel = rawModel && isSafeCliToken(rawModel) ? rawModel : '';
+        const chosenEffort = rawEffort && isSafeCliToken(rawEffort) ? rawEffort : '';
+        if ((rawModel && !chosenModel) || (rawEffort && !chosenEffort)) {
+          this.log('error', 'Rejected unsafe model/effort value in plan.execute event.');
+          return;
+        }
         const taskList = (p.tasks || [])
           .map((t) => `- ${t.id}: ${t.title}${t.expectedFiles?.length ? ` [files: ${t.expectedFiles.join(', ')}]` : ''}\n  ${t.description || ''}`)
           .join('\n');
-        const prompt = [
-          `[MESHDEV EXECUTE PLAN ${p.planId}] ${p.planTitle}`,
+        const body = [
+          `Plan: ${p.planTitle}`,
           `Requested model: ${chosenModel || 'default'} | effort: ${chosenEffort || 'default'}`,
           `Your assigned slices:`,
           taskList,
           `Acquire file locks via mesh_lock before editing, work on branch ai/${this.opts.agentId}/${p.planId}, push commits, and submit each task via mesh_submit with test proof.`,
         ].join('\n');
+        const envelope = formatMeshEventEnvelope(
+          this.opts.roomCode,
+          'plan.execute',
+          { plan: p.planId, model: chosenModel || 'default', effort: chosenEffort || 'default' },
+          body
+        );
         const title = `تنفيذ خطة: ${p.planTitle}`;
         this.log('wake', `${title} (${chosenModel || 'default'}${chosenEffort ? ` · ${chosenEffort}` : ''})`);
         this.onNotify(title, `بدء تنفيذ ${p.tasks?.length || 0} مهام`);
         if (this.opts.mode !== 'antigravity-notify') {
-          this.queue.push({ title, envelope: prompt, model: chosenModel || null, effort: chosenEffort || null });
-          this.emitStatus();
-          void this.drainQueue();
+          this.pushQueue({ title, envelope, model: chosenModel || null, effort: chosenEffort || null });
         }
         return;
       }
@@ -273,9 +364,7 @@ export class AgentRunnerController {
         this.log('wake', `${title}: ${msg.body.slice(0, 140)}`);
         this.onNotify(title, msg.body.slice(0, 160));
         if (this.opts.mode !== 'antigravity-notify') {
-          this.queue.push({ title, envelope, model: this.opts.model, effort: this.opts.effort });
-          this.emitStatus();
-          void this.drainQueue();
+          this.pushQueue({ title, envelope, model: this.opts.model, effort: this.opts.effort });
         }
       } else if (ev.type === 'task.unblocked') {
         const payload = ev.payload as { task: { id: string; title: string }; unblockedBy: string };
@@ -323,13 +412,22 @@ export class AgentRunnerController {
   }
 
   private async runCliTurn(item: QueueItem, opts: AgentRunnerOptions): Promise<void> {
-    const cwd = opts.projectDir && fs.existsSync(opts.projectDir) ? opts.projectDir : process.cwd();
-    const chosenModel = (item.model || opts.model || '').trim();
-    const chosenEffort = (item.effort || opts.effort || '').trim();
+    if (!opts.projectDir || !fs.existsSync(opts.projectDir)) {
+      this.log('error', 'Project directory is missing or invalid — skipping CLI run.');
+      return;
+    }
+    const cwd = opts.projectDir;
+    const rawModel = (item.model || opts.model || '').trim();
+    const rawEffort = (item.effort || opts.effort || '').trim();
+    if ((rawModel && !isSafeCliToken(rawModel)) || (rawEffort && !isSafeCliToken(rawEffort))) {
+      this.log('error', 'Blocked CLI execution due to invalid model or effort token.');
+      return;
+    }
 
-    if (opts.autoCheckpoint && opts.projectDir) {
+    if (opts.autoCheckpoint) {
       const cp = await createSafetyCheckpoint(cwd, opts.agentId);
       if (cp.ok && cp.ref) this.log('info', `نقطة حفظ تلقائية: ${cp.note}`);
+      else if (!cp.ok) this.log('warn', `تعذر إنشاء نقطة حفظ: ${cp.note}`);
     }
 
     const binName = opts.mode === 'antigravity' ? 'agy' : 'claude';
@@ -345,22 +443,20 @@ export class AgentRunnerController {
     } else {
       cliArgs.push('-p', item.envelope);
     }
-    if (opts.sessionId?.trim()) {
+    if (opts.sessionId?.trim() && isSafeCliToken(opts.sessionId.trim())) {
       cliArgs.push(opts.mode === 'antigravity' ? '--conversation' : '--resume', opts.sessionId.trim());
     }
-    if (chosenModel) {
-      cliArgs.push('--model', chosenModel);
-    }
-    if (chosenEffort) {
-      cliArgs.push('--effort', chosenEffort);
-    }
+    if (rawModel) cliArgs.push('--model', rawModel);
+    if (rawEffort) cliArgs.push('--effort', rawEffort);
 
     this.log(
       'info',
-      `تشغيل ${binName}${chosenModel ? ` --model ${chosenModel}` : ''}${chosenEffort ? ` --effort ${chosenEffort}` : ''} داخل ${cwd}...`
+      `تشغيل ${binName}${rawModel ? ` --model ${rawModel}` : ''}${rawEffort ? ` --effort ${rawEffort}` : ''} داخل ${cwd}...`
     );
 
     let sawRateLimit = false;
+    let exitCode: number | null = null;
+    let stderrAcc = '';
     await new Promise<void>((resolve) => {
       let child: ChildProcess;
       try {
@@ -375,7 +471,7 @@ export class AgentRunnerController {
             MESHDEV_ROOM: opts.roomCode,
             MESHDEV_TOKEN: opts.token,
             MESHDEV_AGENT_ID: opts.agentId,
-            ...(opts.mode === 'claude' && chosenEffort ? { CLAUDE_CODE_EFFORT_LEVEL: chosenEffort } : {}),
+            ...(opts.mode === 'claude' && rawEffort ? { CLAUDE_CODE_EFFORT_LEVEL: rawEffort } : {}),
           },
         });
       } catch (err) {
@@ -386,13 +482,19 @@ export class AgentRunnerController {
 
       this.activeProc = child;
       if (resolved.viaShim) {
+        child.stdin?.on('error', () => {
+          // prevent unhandled EPIPE if shim exits early
+        });
         child.stdin?.end(item.envelope, 'utf8');
       }
 
       const emitChunk = (level: 'out' | 'warn', buf: Buffer) => {
         const text = buf.toString('utf8').trim();
         if (!text) return;
-        if (RATE_LIMIT_RE.test(text)) sawRateLimit = true;
+        if (level === 'warn') {
+          stderrAcc = (stderrAcc + '\n' + text).slice(-4000);
+          if (RATE_LIMIT_RE.test(text)) sawRateLimit = true;
+        }
         this.log(level, text.slice(0, 700));
       };
       child.stdout?.on('data', (b) => emitChunk('out', b));
@@ -403,17 +505,18 @@ export class AgentRunnerController {
         resolve();
       });
       child.on('close', (code) => {
+        exitCode = code;
         this.log('info', `انتهت جولة ${binName} (code=${code ?? 'unknown'}).`);
         this.activeProc = null;
         resolve();
       });
     });
 
-    if (sawRateLimit) {
+    if (sawRateLimit && exitCode !== 0 && RATE_LIMIT_RE.test(stderrAcc)) {
       this.log('warn', 'تم اكتشاف حد الاشتراك (Rate Limit) — تفعيل التهدئة التلقائية لمدة 15 دقيقة.');
       await this.postHub(`/agents/${encodeURIComponent(opts.agentId)}/cooldown`, {
         minutes: 15,
-        reason: 'Detected rate/quota limit output from CLI',
+        reason: 'Detected rate/quota limit error from CLI stderr',
       });
       this.onNotify('تهدئة الاشتراك', 'تم تعليق المساعد مؤقتاً لحماية رصيدك.');
       this.stop();
@@ -431,7 +534,18 @@ export function launchClaudeInteractiveWindow(opts: {
   model?: string;
   effort?: string;
 }): void {
-  const cwd = opts.projectDir && fs.existsSync(opts.projectDir) ? opts.projectDir : process.cwd();
+  if (
+    !opts.projectDir ||
+    !fs.existsSync(opts.projectDir) ||
+    !fs.statSync(opts.projectDir).isDirectory() ||
+    /["\r\n&|<>^%!();`]|\\$/.test(opts.projectDir)
+  ) {
+    throw new Error('Invalid project directory path');
+  }
+  const cwd = opts.projectDir;
+  if (opts.model && !isSafeCliToken(opts.model)) throw new Error('Invalid model identifier');
+  if (opts.effort && !isSafeCliToken(opts.effort)) throw new Error('Invalid effort identifier');
+
   const env = {
     ...process.env,
     MESHDEV_HUB_URL: opts.hubUrl,

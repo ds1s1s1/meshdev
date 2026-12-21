@@ -151,6 +151,13 @@ window.PlanStudioView = {
             body: JSON.stringify({ model: state.model, effort: state.effort }),
           }).catch(() => {});
         }
+        const rm = document.getElementById('runner-model');
+        const re = document.getElementById('runner-effort');
+        if (rm) {
+          rm.value = state.model;
+          rm.dispatchEvent(new Event('change'));
+        }
+        if (re) re.value = state.effort;
         toast(isEn ? `Applied preset: ${preset.labelEn} (${myChoice.model} · ${myChoice.effort})` : `تم تطبيق الوضع: ${preset.labelAr} (${myChoice.model} · ${myChoice.effort})`);
         ctx.renderAll();
       });
@@ -166,6 +173,8 @@ window.PlanStudioView = {
           method: 'POST',
           body: JSON.stringify({ title, requestBody, createdBy: state.owner || 'Operator' }),
         });
+        document.getElementById('mission-title').value = '';
+        document.getElementById('mission-body').value = '';
         toast(isEn ? 'Mission sent to the squad!' : 'تم إرسال الطلب للفريق لبدء التخطيط المشترك!');
       } catch (err) {
         toast(err.message);
@@ -208,7 +217,7 @@ window.PlanStudioView = {
     root.querySelectorAll('[data-plan-revise]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const planId = btn.getAttribute('data-plan-revise');
-        const input = root.querySelector(`[data-revise-input="${planId}"]`);
+        const input = root.querySelector(`[data-revise-input="${CSS.escape(planId)}"]`);
         const note = input?.value?.trim();
         if (!note) return toast(isEn ? 'Enter revision notes first' : 'اكتب ملاحظة التعديل أولاً');
         try {
@@ -242,11 +251,15 @@ window.PlanStudioView = {
       btn.addEventListener('click', async () => {
         const planId = btn.getAttribute('data-plan-exec-mine');
         try {
-          await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/plans/${encodeURIComponent(planId)}/execute`, {
+          const res = await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/plans/${encodeURIComponent(planId)}/execute`, {
             method: 'POST',
             body: JSON.stringify({ targetAgentId: state.agentId, model: state.model || null, effort: state.effort || null }),
           });
-          toast(isEn ? 'Started executing your slice!' : 'بدأ تنفيذ قسمك!');
+          if (!res?.dispatchedTo?.length) {
+            toast(isEn ? 'No unfinished slice assigned to you in this plan.' : 'لا يوجد قسم غير مكتمل مخصّص لك في هذه الخطة.');
+          } else {
+            toast(isEn ? 'Started executing your slice!' : 'بدأ تنفيذ قسمك!');
+          }
         } catch (err) {
           toast(err.message);
         }

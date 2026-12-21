@@ -27,8 +27,12 @@ export async function runHealthDoctor(opts: {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3500);
-    const res = await fetch(`${base}/health`, { signal: controller.signal });
-    clearTimeout(timer);
+    let res: Response;
+    try {
+      res = await fetch(`${base}/health`, { signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
     if (res.ok) {
       checks.push({
         id: 'hub',
@@ -67,6 +71,7 @@ export async function runHealthDoctor(opts: {
     try {
       const res = await fetch(`${base}/api/rooms/${encodeURIComponent(opts.roomCode)}`, {
         headers: { Authorization: `Bearer ${opts.token}` },
+        signal: AbortSignal.timeout(3500),
       });
       checks.push({
         id: 'auth',
