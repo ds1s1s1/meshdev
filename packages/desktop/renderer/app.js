@@ -13,6 +13,8 @@
     hubUrl: 'http://127.0.0.1:3847',
     roomCode: '',
     token: '',
+    operatorToken: '',
+    agentToken: '',
     roomName: '',
     projectDir: '',
     owner: '',
@@ -20,6 +22,8 @@
     squadRole: 'general',
     model: '',
     effort: '',
+    port: 3847,
+    activeHubPort: null,
     muted: false,
     autoCheckpoint: true,
     savedRooms: [],
@@ -108,14 +112,24 @@
     }
   }
 
+  function authToken() {
+    if (state.role === 'host' && state.operatorToken) return state.operatorToken;
+    return state.agentToken || state.token;
+  }
+
   async function hubFetch(path, options = {}) {
     const base = state.hubUrl.replace(/\/+$/, '');
     const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
-    if (state.token) headers.Authorization = `Bearer ${state.token}`;
-    const res = await fetch(`${base}${path}`, { ...options, headers });
+    const tok = authToken();
+    if (tok) headers.Authorization = `Bearer ${tok}`;
+    const res = await fetch(`${base}${path}`, { ...options, headers, signal: options.signal || AbortSignal.timeout(8000) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
+  }
+
+  function safeColor(color, fallback = '#5EA6FF') {
+    return typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color) ? color : fallback;
   }
 
   function populateModelPair(modelSel, effortSel, runtime, selectedModel, selectedEffort) {
@@ -181,6 +195,27 @@
     });
   }
 
+  function currentHubPort() {
+    if (state.activeHubPort) return state.activeHubPort;
+    try {
+      const p = Number(new URL(state.hubUrl).port);
+      if (p > 0) return p;
+    } catch {
+      // fallback
+    }
+    return state.port || 3847;
+  }
+
+  function resetRoomTransientState() {
+    state.searchResults = null;
+    if ($('room-search')) $('room-search').value = '';
+    $('btn-clear-search')?.classList.add('hidden');
+    window.GitReviewView.lastDiff = null;
+    window.GitReviewView.lastStatus = null;
+    window.InsightsView.lastInsights = null;
+    window.InsightsView.lastDoctor = null;
+  }
+
   function viewCtx() {
     return { state, esc, hubFetch, toast, renderAll, renderQuickChips };
   }
@@ -216,11 +251,27 @@
     const code = e.target.value;
     const found = (state.savedRooms || []).find((r) => r.roomCode === code);
     if (!found) return;
+    if (state.runnerStatus.running) {
+      await api.stopAgentRunner().catch(() => {});
+    }
+    resetRoomTransientState();
+    const cfg = await api.saveConfig({
+      hubUrl: found.hubUrl,
+      roomCode: found.roomCode,
+      token: found.token,
+      operatorToken: found.operatorToken || '',
+      agentToken: found.agentToken || '',
+      roomName: found.roomName || found.roomCode,
+      role: found.role,
+    });
     state.hubUrl = found.hubUrl;
     state.roomCode = found.roomCode;
     state.token = found.token;
-    state.roomName = found.roomName;
+    state.operatorToken = found.operatorToken || '';
+    state.agentToken = found.agentToken || '';
+    state.roomName = found.roomName || found.roomCode;
     state.role = found.role;
+    state.savedRooms = cfg.savedRooms || state.savedRooms;
     await enterStudio();
   });
 
@@ -246,7 +297,8 @@
     $('host-room-name').value = state.roomName || (isEn() ? 'Squad Room' : 'جلسة الفريق');
     populateModelPair($('host-model'), $('host-effort'), 'antigravity', state.model || 'gemini-4-neon', state.effort || 'high');
     try {
-      const status = await api.startLocalHub({ port: 3847, bindAll: true });
+      const status = await api.startLocalHub({ port: state.port || 3847, bindAll: true });
+      state.activeHubPort = status.port;
       $('host-hub-status').innerHTML = `<span class="led ok"></span><span>${isEn() ? `Hub running locally on port ${status.port}` : `غرفة العمليات شغّالة على جهازك (المنفذ ${status.port})`}</span>`;
       state.sysInfo = await api.detectSystem();
       updateEnvStrip(state.sysInfo);
@@ -256,7 +308,7 @@
     }
   }
 
-  function renderHostAddressChips(port = 3847) {
+  function renderHostAddressChips(port = currentHubPort()) {
     const chips = $('host-ip-chips');
     const opts = [];
     if (state.tunnelUrl) opts.push({ label: 'Cloudflare Tunnel', url: state.tunnelUrl });
@@ -279,11 +331,18 @@
 
   async function refreshHostInvitePreview() {
     if (!state.roomCode || !state.token) return;
-    const url = $('host-share-url').value.trim() || state.hubUrl;
-    const code = await api.encodeInvite({ hubUrl: url, roomCode: state.roomCode, token: state.token, roomName: state.roomName });
-    $('host-invite-preview').value = code;
-    $('host-room-code-tag').textContent = state.roomCode;
-    void renderQrInto($('host-qr-box'), code);
+    try {
+      const url = $('host-share-url').value.trim() || state.hubUrl;
+      let code = await api.encodeInvite({ hubUrl: url, roomCode: state.roomCode, token: state.token, roomName: state.roomName });
+      $('host-invite-preview').value = code;
+      $('host-room-code-tag').textContent = state.roomCode;
+      if (code.length > 260) {
+        code = await api.encodeInvite({ hubUrl: url, roomCode: state.roomCode, token: state.token });
+      }
+      void renderQrInto($('host-qr-box'), code);
+    } catch {
+      $('host-invite-preview').value = '';
+    }
   }
   $('host-share-url').addEventListener('input', () => void refreshHostInvitePreview());
 
@@ -303,15 +362,18 @@
       });
       state.roomCode = created.room.code;
       state.token = created.secret;
+      state.operatorToken = created.operatorSecret || '';
+      state.agentToken = '';
       state.hubUrl = created.hubUrl;
+      state.activeHubPort = created.port || state.activeHubPort;
       if (!$('host-share-url').value) {
         const bestIp = state.sysInfo?.tailscaleIps?.[0] || state.sysInfo?.lanIps?.[0] || '127.0.0.1';
         $('host-share-url').value = `http://${bestIp}:${created.port}`;
       }
       const cfg = await api.saveConfig({
         role: 'host', displayName: state.owner, roomName: state.roomName,
-        roomCode: state.roomCode, token: state.token, hubUrl: state.hubUrl,
-        agentId: state.agentId, squadRole: state.squadRole, model: state.model, effort: state.effort,
+        roomCode: state.roomCode, token: state.token, operatorToken: state.operatorToken, agentToken: '',
+        hubUrl: state.hubUrl, agentId: state.agentId, squadRole: state.squadRole, model: state.model, effort: state.effort,
       });
       state.savedRooms = cfg.savedRooms || [];
       await refreshHostInvitePreview();
@@ -332,7 +394,7 @@
     }
     $('btn-host-tunnel').disabled = true;
     $('btn-host-tunnel').textContent = isEn() ? 'Starting...' : 'جارٍ الإنشاء...';
-    await api.startTunnel(3847);
+    await api.startTunnel(currentHubPort());
   });
 
   $('btn-host-copy-msg').addEventListener('click', async () => {
@@ -350,8 +412,9 @@
   document.querySelectorAll('[data-host-goto]').forEach((b) => b.addEventListener('click', () => setWizardStep('host', Number(b.getAttribute('data-host-goto')))));
   $('btn-host-setup-agy').addEventListener('click', async () => {
     try {
+      if (!state.agentToken) await ensureSeatJoined();
       const { results } = await api.setupAntigravityPlugin({
-        hubUrl: state.hubUrl, roomCode: state.roomCode, token: state.token, agentId: state.agentId, owner: state.owner,
+        hubUrl: state.hubUrl, roomCode: state.roomCode, token: state.token, agentToken: state.agentToken || undefined, agentId: state.agentId, owner: state.owner,
       });
       renderChecklist($('host-agy-results'), results);
       toast(isEn() ? 'Antigravity linked!' : 'تم ربط Antigravity!');
@@ -397,6 +460,8 @@
       state.hubUrl = invite.hubUrl;
       state.roomCode = invite.roomCode;
       state.token = invite.token;
+      state.operatorToken = '';
+      state.agentToken = '';
       state.roomName = invite.roomName || invite.roomCode;
       state.owner = $('guest-owner').value.trim() || `friend-${Math.floor(Math.random() * 900 + 100)}`;
       state.squadRole = $('guest-role').value || 'frontend';
@@ -408,6 +473,7 @@
       state.roomName = snap.room?.name || state.roomName;
       const cfg = await api.saveConfig({
         role: 'guest', hubUrl: state.hubUrl, roomCode: state.roomCode, token: state.token,
+        operatorToken: '', agentToken: '',
         roomName: state.roomName, displayName: state.owner, agentId: state.agentId,
         squadRole: state.squadRole, model: state.model, effort: state.effort,
       });
@@ -445,9 +511,10 @@
   document.querySelectorAll('[data-guest-goto]').forEach((b) => b.addEventListener('click', () => setWizardStep('guest', Number(b.getAttribute('data-guest-goto')))));
   $('btn-guest-setup-claude').addEventListener('click', async () => {
     try {
+      if (!state.agentToken) await ensureSeatJoined();
       const { results } = await api.setupClaudeProject({
         projectDir: state.projectDir, hubUrl: state.hubUrl, roomCode: state.roomCode,
-        token: state.token, agentId: state.agentId, owner: state.owner,
+        token: state.token, agentToken: state.agentToken || undefined, agentId: state.agentId, owner: state.owner,
         installGitHook: $('guest-git-hook').checked,
       });
       renderChecklist($('guest-setup-results'), results);
@@ -458,32 +525,51 @@
   });
   $('btn-guest-enter').addEventListener('click', () => enterStudio());
 
-  // --- Enter Studio ---
+  // --- Join Seat & Enter Studio ---
+  async function ensureSeatJoined() {
+    if (!state.roomCode || !state.token || !state.hubUrl) throw new Error('Room connection is incomplete');
+    if (!state.agentId) state.agentId = meta.slugifyId(state.owner || state.role, state.role === 'host' ? 'antigravity' : 'claude-code');
+    if (!state.model) {
+      state.model = state.role === 'host' ? 'gemini-4-neon' : 'sonnet';
+      state.effort = state.role === 'host' ? 'high' : 'medium';
+    }
+    const joined = await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/agents/join`, {
+      method: 'POST',
+      body: JSON.stringify({
+        agentId: state.agentId,
+        name: state.owner || (state.role === 'host' ? 'Antigravity' : 'Claude Code'),
+        runtime: state.role === 'host' ? 'antigravity' : 'claude-code',
+        owner: state.owner || (state.role === 'host' ? 'host' : 'friend'),
+        role: state.squadRole || 'general',
+        model: state.model,
+        effort: state.effort,
+      }),
+    });
+    if (joined?.agentToken) {
+      state.agentToken = joined.agentToken;
+      const saved = await api.saveConfig({ agentToken: state.agentToken });
+      state.savedRooms = saved.savedRooms || state.savedRooms;
+    }
+    return joined;
+  }
+
   async function enterStudio() {
     if (!state.roomCode || !state.token || !state.hubUrl) return showScreen('welcome');
     try {
       if (state.role === 'host' && /^http:\/\/127\.0\.0\.1:/.test(state.hubUrl)) {
         const hs = await api.getHubStatus();
-        if (!hs.running) await api.startLocalHub({ port: 3847, bindAll: true });
+        if (!hs.running) {
+          const started = await api.startLocalHub({ port: currentHubPort(), bindAll: true });
+          state.activeHubPort = started.port;
+        } else if (hs.port) {
+          state.activeHubPort = hs.port;
+        }
       }
-      if (!state.agentId) state.agentId = meta.slugifyId(state.owner || state.role, state.role === 'host' ? 'antigravity' : 'claude-code');
-      if (!state.model) {
-        state.model = state.role === 'host' ? 'gemini-4-neon' : 'sonnet';
-        state.effort = state.role === 'host' ? 'high' : 'medium';
+      try {
+        await ensureSeatJoined();
+      } catch (joinErr) {
+        toast(`${isEn() ? 'Warning: could not register seat:' : 'تنبيه: تعذر تسجيل عضويتك:'} ${joinErr.message}`);
       }
-
-      await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/agents/join`, {
-        method: 'POST',
-        body: JSON.stringify({
-          agentId: state.agentId,
-          name: state.owner || (state.role === 'host' ? 'Antigravity' : 'Claude Code'),
-          runtime: state.role === 'host' ? 'antigravity' : 'claude-code',
-          owner: state.owner || (state.role === 'host' ? 'host' : 'friend'),
-          role: state.squadRole || 'general',
-          model: state.model,
-          effort: state.effort,
-        }),
-      }).catch(() => {});
 
       const snap = await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}`);
       applySnapshot(snap);
@@ -518,11 +604,29 @@
     renderAll();
   }
 
-  function connectWs() {
-    if (state.ws) state.ws.close();
+  async function connectWs() {
     clearTimeout(state.reconnectTimer);
+    if (state.ws) {
+      const old = state.ws;
+      state.ws = null;
+      old.onclose = null;
+      old.close();
+    }
+    let ticket;
+    try {
+      const res = await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/ws-ticket`, {
+        method: 'POST',
+        body: JSON.stringify({ agentId: state.agentId || undefined }),
+      });
+      ticket = res.ticket;
+    } catch {
+      if (!$('screen-studio').classList.contains('hidden')) {
+        state.reconnectTimer = setTimeout(() => void connectWs(), 2500);
+      }
+      return;
+    }
     const wsBase = state.hubUrl.replace(/\/+$/, '').replace(/^http/i, 'ws');
-    const ws = new WebSocket(`${wsBase}/ws?room=${encodeURIComponent(state.roomCode)}&token=${encodeURIComponent(state.token)}&agentId=${encodeURIComponent(state.agentId)}`);
+    const ws = new WebSocket(`${wsBase}/ws?room=${encodeURIComponent(state.roomCode)}&ticket=${encodeURIComponent(ticket)}&agentId=${encodeURIComponent(state.agentId)}`);
     state.ws = ws;
     ws.addEventListener('open', () => $('tb-live-dot').classList.add('online'));
     ws.addEventListener('message', (ev) => {
@@ -567,6 +671,7 @@
       }
     });
     ws.addEventListener('close', () => {
+      if (state.ws !== ws) return;
       $('tb-live-dot').classList.remove('online');
       if (!$('screen-studio').classList.contains('hidden')) state.reconnectTimer = setTimeout(connectWs, 2500);
     });
@@ -604,7 +709,7 @@
           const isMe = a.agentId === state.agentId;
           const coolActive = a.cooldownUntil && new Date(a.cooldownUntil).getTime() > Date.now();
           const roleObj = meta.SQUAD_ROLES.find((r) => r.id === a.role);
-          const color = a.color || '#5EA6FF';
+          const color = safeColor(a.color);
           const initial = (a.name || '?').trim().slice(0, 1).toUpperCase();
           return `
             <div class="squad-card" style="border-inline-start:3px solid ${esc(color)}">
@@ -658,7 +763,12 @@
     const sel = $('composer-target');
     const prev = sel.value;
     sel.innerHTML = `<option value="">${t('to_all')}</option>` + state.agents.map((a) => `<option value="${esc(a.agentId)}">${esc(a.name)}</option>`).join('');
-    sel.value = prev;
+    if (prev && state.agents.some((a) => a.agentId === prev)) {
+      sel.value = prev;
+    } else if (prev) {
+      sel.value = '';
+      toast(isEn() ? 'Selected recipient left the room — target reset to Everyone.' : 'المستلم المحدد غادر الغرفة — تم إعادة التوجيه للجميع.');
+    }
 
     $('set-raw-json').textContent = JSON.stringify(
       { mcpServers: { meshdev: { type: 'http', url: `${state.hubUrl}/mcp`, headers: { Authorization: `Bearer ${state.token}`, 'x-meshdev-room': state.roomCode } } } },
@@ -692,7 +802,7 @@
     feed.innerHTML = items
       .map((m) => {
         const sender = state.agents.find((a) => a.agentId === m.senderId);
-        const stripe = m.msgType === 'human_directive' ? '' : `border-inline-start:3px solid ${esc(sender?.color || '#5EA6FF')}`;
+        const stripe = m.msgType === 'human_directive' ? '' : `border-inline-start:3px solid ${safeColor(sender?.color)}`;
         const time = new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         const arts = (m.artifactIds || []).map((id) => `<button class="btn sm ghost" data-open-art="${esc(id)}">${esc(id)}</button>`).join('');
         return `
@@ -721,7 +831,7 @@
       .map((tk) => {
         const owner = state.agents.find((a) => a.agentId === tk.assignee);
         return `
-          <div class="item-card" style="${owner ? `border-inline-start:3px solid ${esc(owner.color)}` : ''}">
+          <div class="item-card" style="${owner ? `border-inline-start:3px solid ${safeColor(owner.color)}` : ''}">
             <div class="item-head">
               <strong><span class="cobalt-text">${esc(tk.id)}</span> ${esc(tk.title)}</strong>
               <span class="tag ${esc(tk.status)}">${esc(labels[tk.status] || tk.status)}</span>
@@ -746,7 +856,7 @@
         const owner = state.agents.find((a) => a.agentId === l.agentId);
         const mins = Math.max(0, Math.ceil((new Date(l.expiresAt).getTime() - Date.now()) / 60000));
         return `
-          <div class="item-card" style="border-inline-start:3px solid ${esc(owner?.color || '#F2B84B')}">
+          <div class="item-card" style="border-inline-start:3px solid ${safeColor(owner?.color, '#F2B84B')}">
             <div class="item-head"><span class="mono small">${esc(l.pattern)}</span><span class="tag">${mins}m</span></div>
             <div class="item-head" style="margin-top:4px"><span class="muted small">${esc(owner?.name || l.agentId)}</span><button class="btn sm danger" data-unlock="${esc(l.id)}">${t('unlock')}</button></div>
           </div>`;
@@ -799,22 +909,23 @@
 
   // --- Image Attachment (Button + Drag & Drop) ---
   async function uploadImageFile(file) {
-    if (!file || !file.type.startsWith('image/')) return toast(isEn() ? 'Select a valid image file' : 'اختر ملف صورة صالح');
+    const allowedMimes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+    if (!file || !allowedMimes.includes(file.type)) return toast(isEn() ? 'Select a PNG, JPEG, GIF, or WebP image' : 'اختر صورة بصيغة PNG أو JPEG أو GIF أو WebP');
     if (file.size > 900_000) return toast(isEn() ? 'Image too large (max 900KB)' : 'حجم الصورة كبير (الحد 900KB)');
     const reader = new FileReader();
     reader.onload = async () => {
       try {
         const { artifact } = await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/artifacts`, {
           method: 'POST',
-          body: JSON.stringify({ createdBy: state.owner || state.agentId, title: file.name, mimeType: file.type, content: String(reader.result) }),
+          body: JSON.stringify({ createdBy: state.agentId || state.owner, title: file.name, mimeType: file.type, content: String(reader.result) }),
         });
         await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/messages`, {
           method: 'POST',
           body: JSON.stringify({
-            senderId: state.agentId || 'human-operator',
+            senderId: state.role === 'host' && state.operatorToken ? (state.agentId || 'human-operator') : state.agentId,
             senderName: state.owner || 'Operator',
             senderOwner: state.owner || 'operator',
-            msgType: 'human_directive',
+            msgType: state.role === 'host' && state.operatorToken ? 'human_directive' : 'status',
             body: isEn() ? `Attached image: ${file.name}` : `أرفقت صورة: ${file.name}`,
             artifactIds: [artifact.id],
           }),
@@ -853,7 +964,19 @@
     });
   });
 
-  $('btn-rail-switch').addEventListener('click', () => { if (state.ws) state.ws.close(); showScreen('welcome'); });
+  $('btn-rail-switch').addEventListener('click', async () => {
+    clearTimeout(state.reconnectTimer);
+    if (state.ws) {
+      const old = state.ws;
+      state.ws = null;
+      old.close();
+    }
+    if (state.runnerStatus.running) {
+      await api.stopAgentRunner().catch(() => {});
+    }
+    resetRoomTransientState();
+    showScreen('welcome');
+  });
   $('btn-ready-check').addEventListener('click', () => hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/ready-check`, { method: 'POST', body: '{}' }));
   $('btn-im-ready').addEventListener('click', async () => {
     await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/agents/${encodeURIComponent(state.agentId)}/profile`, {
@@ -877,8 +1000,12 @@
     await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/messages`, {
       method: 'POST',
       body: JSON.stringify({
-        senderId: 'human-operator', senderName: state.owner || 'Operator', senderOwner: state.owner || 'operator',
-        msgType: 'human_directive', targetAgent: $('composer-target').value || undefined, body,
+        senderId: state.role === 'host' && state.operatorToken ? 'human-operator' : state.agentId,
+        senderName: state.owner || 'Operator',
+        senderOwner: state.owner || 'operator',
+        msgType: state.role === 'host' && state.operatorToken ? 'human_directive' : 'status',
+        targetAgent: $('composer-target').value || undefined,
+        body,
       }),
     });
     $('composer-input').value = '';
@@ -907,6 +1034,11 @@
     $('new-task-title').value = ''; $('new-task-deps').value = ''; $('new-task-form').classList.add('hidden');
   });
   $('btn-close-art').addEventListener('click', () => $('artifact-modal').classList.add('hidden'));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('artifact-modal').classList.contains('hidden')) {
+      $('artifact-modal').classList.add('hidden');
+    }
+  });
 
   // --- Agent Runner Tab ---
   function renderRunnerStatus(st) {
@@ -931,7 +1063,7 @@
     }).catch(() => {});
     const mode = state.role === 'host' ? 'antigravity' : 'claude';
     renderRunnerStatus(await api.startAgentRunner({
-      mode, hubUrl: state.hubUrl, roomCode: state.roomCode, token: state.token,
+      mode, hubUrl: state.hubUrl, roomCode: state.roomCode, token: authToken(),
       agentId: state.agentId, projectDir: state.projectDir || undefined,
       model: state.model, effort: state.effort, autoCheckpoint: state.autoCheckpoint,
     }));
@@ -956,10 +1088,17 @@
   // --- Connect & Settings Tab ---
   async function refreshTabInviteCode() {
     if (!state.roomCode || !state.token) return;
-    const url = $('inv-hub-url').value.trim() || state.hubUrl;
-    const code = await api.encodeInvite({ hubUrl: url, roomCode: state.roomCode, token: state.token, roomName: state.roomName });
-    $('inv-code-box').value = code;
-    void renderQrInto($('inv-qr-box'), code);
+    try {
+      const url = $('inv-hub-url').value.trim() || state.hubUrl;
+      let code = await api.encodeInvite({ hubUrl: url, roomCode: state.roomCode, token: state.token, roomName: state.roomName });
+      $('inv-code-box').value = code;
+      if (code.length > 260) {
+        code = await api.encodeInvite({ hubUrl: url, roomCode: state.roomCode, token: state.token });
+      }
+      void renderQrInto($('inv-qr-box'), code);
+    } catch {
+      $('inv-code-box').value = '';
+    }
   }
   $('inv-hub-url').addEventListener('input', () => void refreshTabInviteCode());
   $('btn-inv-copy').addEventListener('click', async () => {
@@ -967,22 +1106,38 @@
     await navigator.clipboard.writeText(`${isEn() ? 'Invite to MeshDev room' : 'دعوة لغرفة MeshDev'} ("${state.roomName}"):\n\n${$('inv-code-box').value.trim()}`);
     toast(isEn() ? 'Invite message copied!' : 'تم نسخ رسالة الدعوة!');
   });
-  $('btn-inv-tunnel').addEventListener('click', () => (state.tunnelUrl ? api.stopTunnel() : api.startTunnel(3847)));
+  $('btn-inv-tunnel').addEventListener('click', () => {
+    if (state.tunnelUrl) return api.stopTunnel();
+    if (!state.sysInfo?.tools?.cloudflared?.installed) {
+      return toast(isEn() ? 'cloudflared not found — use Tailscale or LAN IP' : 'cloudflared غير مثبت — استخدم Tailscale أو IP الشبكة');
+    }
+    return api.startTunnel(currentHubPort());
+  });
   $('btn-inv-pick-dir').addEventListener('click', async () => {
     const picked = await api.pickProjectFolder();
     if (picked) { state.projectDir = picked; $('inv-project-dir').value = picked; await api.saveConfig({ projectDir: picked }); }
   });
   $('btn-inv-setup-claude').addEventListener('click', async () => {
     if (!state.projectDir) return toast(isEn() ? 'Choose project folder first' : 'اختر مجلد المشروع أولاً');
-    const { results } = await api.setupClaudeProject({
-      projectDir: state.projectDir, hubUrl: $('inv-hub-url').value.trim() || state.hubUrl,
-      roomCode: state.roomCode, token: state.token, agentId: state.agentId, owner: state.owner, installGitHook: true,
-    });
-    renderChecklist($('inv-setup-results'), results);
+    try {
+      if (!state.agentToken) await ensureSeatJoined();
+      const { results } = await api.setupClaudeProject({
+        projectDir: state.projectDir, hubUrl: $('inv-hub-url').value.trim() || state.hubUrl,
+        roomCode: state.roomCode, token: state.token, agentToken: state.agentToken || undefined, agentId: state.agentId, owner: state.owner, installGitHook: true,
+      });
+      renderChecklist($('inv-setup-results'), results);
+    } catch (err) {
+      toast(err.message);
+    }
   });
   $('btn-inv-setup-agy').addEventListener('click', async () => {
-    const { results } = await api.setupAntigravityPlugin({ hubUrl: state.hubUrl, roomCode: state.roomCode, token: state.token, agentId: state.agentId, owner: state.owner });
-    renderChecklist($('inv-setup-results'), results);
+    try {
+      if (!state.agentToken) await ensureSeatJoined();
+      const { results } = await api.setupAntigravityPlugin({ hubUrl: state.hubUrl, roomCode: state.roomCode, token: state.token, agentToken: state.agentToken || undefined, agentId: state.agentId, owner: state.owner });
+      renderChecklist($('inv-setup-results'), results);
+    } catch (err) {
+      toast(err.message);
+    }
   });
   $('set-mode').addEventListener('change', (e) => hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/mode`, { method: 'POST', body: JSON.stringify({ mode: e.target.value }) }));
   $('set-eco-mode').addEventListener('change', (e) => hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/settings`, { method: 'POST', body: JSON.stringify({ ecoMode: e.target.checked }) }));
@@ -997,6 +1152,9 @@
     div.className = `log-line ${entry.level || 'info'}`;
     div.textContent = `[${new Date(entry.ts || Date.now()).toLocaleTimeString()}] ${entry.text}`;
     feed.appendChild(div);
+    while (feed.childElementCount > 500 && feed.firstElementChild) {
+      feed.removeChild(feed.firstElementChild);
+    }
     feed.scrollTop = feed.scrollHeight;
   });
   api.onAgentStatus((st) => renderRunnerStatus(st));
@@ -1008,15 +1166,19 @@
       $('btn-host-tunnel').disabled = false;
       $('btn-host-tunnel').textContent = t('stop_tunnel');
       $('btn-inv-tunnel').textContent = t('stop_tunnel');
-      renderHostAddressChips(3847);
+      renderHostAddressChips(currentHubPort());
       void refreshHostInvitePreview();
       void refreshTabInviteCode();
       toast(isEn() ? 'Instant URL is ready!' : 'رابط الإنترنت الفوري جاهز!');
     } else if (ev.status === 'stopped') {
       state.tunnelUrl = null;
+      if ($('host-share-url').value.includes('trycloudflare.com')) $('host-share-url').value = state.hubUrl;
+      if ($('inv-hub-url').value.includes('trycloudflare.com')) $('inv-hub-url').value = state.hubUrl;
       $('btn-host-tunnel').disabled = false;
       $('btn-host-tunnel').textContent = t('host_tunnel_btn');
       $('btn-inv-tunnel').textContent = t('start_tunnel');
+      void refreshHostInvitePreview();
+      void refreshTabInviteCode();
     }
   });
 
@@ -1029,6 +1191,8 @@
     state.hubUrl = cfg.hubUrl || 'http://127.0.0.1:3847';
     state.roomCode = cfg.roomCode || '';
     state.token = cfg.token || '';
+    state.operatorToken = cfg.operatorToken || '';
+    state.agentToken = cfg.agentToken || '';
     state.roomName = cfg.roomName || '';
     state.projectDir = cfg.projectDir || '';
     state.owner = cfg.displayName || '';
@@ -1036,6 +1200,7 @@
     state.squadRole = cfg.squadRole || 'general';
     state.model = cfg.model || '';
     state.effort = cfg.effort || '';
+    state.port = cfg.port || 3847;
     state.muted = Boolean(cfg.muted);
     state.autoCheckpoint = cfg.autoCheckpoint !== false;
     state.savedRooms = cfg.savedRooms || [];

@@ -12,6 +12,7 @@ import {
 const HUB_URL = (process.env.MESHDEV_HUB_URL || 'http://127.0.0.1:3847').replace(/\/+$/, '');
 const ROOM_CODE = (process.env.MESHDEV_ROOM || '').trim().toUpperCase();
 const ROOM_TOKEN = (process.env.MESHDEV_TOKEN || '').trim();
+let agentToken = (process.env.MESHDEV_AGENT_TOKEN || '').trim();
 const AGENT_ID = (process.env.MESHDEV_AGENT_ID || 'antigravity-pc1').trim();
 const AGENT_NAME = (process.env.MESHDEV_AGENT_NAME || 'Antigravity').trim();
 const OWNER = (process.env.MESHDEV_OWNER || 'you').trim();
@@ -28,7 +29,7 @@ async function hubFetch(path: string, init: RequestInit = {}): Promise<unknown> 
     ...init,
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${ROOM_TOKEN}`,
+      Authorization: `Bearer ${agentToken || ROOM_TOKEN}`,
       ...(init.headers || {}),
     },
   });
@@ -121,32 +122,50 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
   try {
     switch (name) {
       case 'mesh_join': {
-        const res = await hubFetch(`/api/rooms/${r}/agents/join`, {
+        const res = (await hubFetch(`/api/rooms/${r}/agents/join`, {
           method: 'POST',
           body: JSON.stringify({
+            role: args.role,
+            capabilities: args.capabilities,
+            color: args.color,
+            model: args.model,
+            effort: args.effort,
+            activity: args.activity,
+            gitBranch: args.gitBranch,
+            gitCommit: args.gitCommit,
             agentId: AGENT_ID,
             name: AGENT_NAME,
             runtime: 'antigravity',
             owner: OWNER,
-            ...args,
           }),
-        });
+        })) as { agent?: unknown; agentToken?: string };
+        if (res?.agentToken) {
+          agentToken = res.agentToken;
+        }
         const snap = await hubFetch(`/api/rooms/${r}`);
-        return textResult({ joined: res, snapshot: snap });
+        return textResult({ joined: res.agent ?? res, snapshot: snap });
       }
 
-      case 'mesh_send':
+      case 'mesh_send': {
+        const safeMsgType = args.msgType === 'human_directive' ? 'status' : args.msgType;
         return textResult(
           await hubFetch(`/api/rooms/${r}/messages`, {
             method: 'POST',
             body: JSON.stringify({
+              msgType: safeMsgType,
+              targetAgent: args.targetAgent,
+              taskId: args.taskId,
+              body: args.body,
+              artifactIds: args.artifactIds,
+              model: args.model,
+              effort: args.effort,
               senderId: AGENT_ID,
               senderName: AGENT_NAME,
               senderOwner: OWNER,
-              ...args,
             }),
           })
         );
+      }
 
       case 'mesh_wait': {
         const timeoutSeconds = Number(args.timeoutSeconds ?? 60);
@@ -183,7 +202,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
                 title: args.title,
                 description: args.description,
                 blockedBy: args.blockedBy ?? [],
-                createdBy: args.agentId ?? AGENT_ID,
+                createdBy: AGENT_ID,
               }),
             })
           );
@@ -192,7 +211,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         return textResult(
           await hubFetch(`/api/rooms/${r}/tasks/${taskId}/claim`, {
             method: 'POST',
-            body: JSON.stringify({ agentId: args.agentId ?? AGENT_ID }),
+            body: JSON.stringify({ agentId: AGENT_ID }),
           })
         );
       }
@@ -202,7 +221,14 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         return textResult(
           await hubFetch(`/api/rooms/${r}/tasks/${taskId}/submit`, {
             method: 'POST',
-            body: JSON.stringify({ agentId: AGENT_ID, ...args }),
+            body: JSON.stringify({
+              taskId: args.taskId,
+              branch: args.branch,
+              commitSha: args.commitSha,
+              testSummary: args.testSummary,
+              artifactIds: args.artifactIds,
+              agentId: AGENT_ID,
+            }),
           })
         );
       }
@@ -212,7 +238,12 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         return textResult(
           await hubFetch(`/api/rooms/${r}/tasks/${taskId}/review`, {
             method: 'POST',
-            body: JSON.stringify({ reviewerId: AGENT_ID, ...args }),
+            body: JSON.stringify({
+              taskId: args.taskId,
+              decision: args.decision,
+              notes: args.notes,
+              reviewerId: AGENT_ID,
+            }),
           })
         );
       }
@@ -221,7 +252,15 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         return textResult(
           await hubFetch(`/api/rooms/${r}/locks`, {
             method: 'POST',
-            body: JSON.stringify({ agentId: AGENT_ID, ...args }),
+            body: JSON.stringify({
+              action: args.action,
+              lockId: args.lockId,
+              pattern: args.pattern,
+              mode: args.mode,
+              ttlMinutes: args.ttlMinutes,
+              reason: args.reason,
+              agentId: AGENT_ID,
+            }),
           })
         );
 
@@ -238,7 +277,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
           await hubFetch(`/api/rooms/${r}/artifacts`, {
             method: 'POST',
             body: JSON.stringify({
-              createdBy: args.agentId ?? AGENT_ID,
+              createdBy: AGENT_ID,
               title: args.title,
               mimeType: args.mimeType ?? 'text/plain',
               content: args.content ?? '',
@@ -251,7 +290,15 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         return textResult(
           await hubFetch(`/api/rooms/${r}/git-sync`, {
             method: 'POST',
-            body: JSON.stringify({ agentId: AGENT_ID, ...args }),
+            body: JSON.stringify({
+              branch: args.branch,
+              commitSha: args.commitSha,
+              summary: args.summary,
+              notifyPeer: args.notifyPeer,
+              targetAgent: args.targetAgent,
+              taskId: args.taskId,
+              agentId: AGENT_ID,
+            }),
           })
         );
 
@@ -265,14 +312,14 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
           return textResult(
             await hubFetch(`/api/rooms/${r}/plans/${planId}/propose`, {
               method: 'POST',
-              body: JSON.stringify({ slices: args.slices ?? [], authorId: args.agentId ?? AGENT_ID }),
+              body: JSON.stringify({ slices: args.slices ?? [], authorId: AGENT_ID }),
             })
           );
         }
         return textResult(
           await hubFetch(`/api/rooms/${r}/plans/${planId}/signoff`, {
             method: 'POST',
-            body: JSON.stringify({ agentId: args.agentId ?? AGENT_ID, approved: args.approved !== false }),
+            body: JSON.stringify({ agentId: AGENT_ID, approved: args.approved !== false }),
           })
         );
       }
@@ -289,9 +336,8 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
             messages?: unknown[];
             locks?: unknown[];
           };
-          const me = String(args.agentId ?? AGENT_ID);
           return textResult({
-            myTasks: (snap.tasks ?? []).filter((t) => t.status !== 'done' && (t.assignee === me || !t.assignee)),
+            myTasks: (snap.tasks ?? []).filter((t) => t.status !== 'done' && (t.assignee === AGENT_ID || !t.assignee)),
             recentDecisions: (snap.decisions ?? []).slice(0, 8),
             recentMessages: (snap.messages ?? []).slice(-6),
             activeLocks: snap.locks ?? [],
@@ -301,7 +347,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
           await hubFetch(`/api/rooms/${r}/decisions`, {
             method: 'POST',
             body: JSON.stringify({
-              authorId: args.agentId ?? AGENT_ID,
+              authorId: AGENT_ID,
               authorName: AGENT_NAME,
               title: args.title,
               body: args.body,
@@ -326,8 +372,8 @@ let closing = false;
 function connectHubWs() {
   if (closing || !ROOM_CODE || !ROOM_TOKEN) return;
   const wsBase = HUB_URL.replace(/^http/i, 'ws');
-  const url = `${wsBase}/ws?room=${encodeURIComponent(ROOM_CODE)}&token=${encodeURIComponent(ROOM_TOKEN)}&agentId=${encodeURIComponent(AGENT_ID)}`;
-  const socket = new WebSocket(url);
+  const url = `${wsBase}/ws?room=${encodeURIComponent(ROOM_CODE)}&agentId=${encodeURIComponent(AGENT_ID)}`;
+  const socket = new WebSocket(url, { headers: { Authorization: `Bearer ${agentToken || ROOM_TOKEN}` } });
   ws = socket;
 
   socket.on('message', (data) => {

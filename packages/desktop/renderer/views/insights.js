@@ -126,8 +126,13 @@ window.InsightsView = {
               <option value="telegram" ${state.room?.webhookType === 'telegram' ? 'selected' : ''}>Telegram Bot</option>
               <option value="generic" ${state.room?.webhookType === 'generic' ? 'selected' : ''}>HTTPS Webhook</option>
             </select>
-            <input id="wh-url" type="url" dir="ltr" placeholder="https://discord.com/api/webhooks/..." value="${esc(state.room?.webhookUrl || '')}" />
-            <input id="wh-chat" type="text" dir="ltr" placeholder="Telegram Chat ID" value="${esc(state.room?.telegramChatId || '')}" />
+            <input id="wh-url" type="url" dir="ltr" placeholder="${esc(state.room?.webhookUrl || 'https://discord.com/api/webhooks/...')}" value="" />
+            <input id="wh-chat" type="text" dir="ltr" placeholder="${esc(state.room?.telegramChatId || 'Telegram Chat ID')}" value="" />
+            ${
+              state.room?.webhookUrl || state.room?.telegramChatId
+                ? `<label class="checkbox-row small"><input id="wh-clear" type="checkbox" /><span>${isEn ? 'Clear saved webhook URL / Chat ID' : 'مسح رابط الويب هوك ومعرّف الدردشة المحفوظين'}</span></label>`
+                : ''
+            }
             <button type="submit" class="btn sm primary">${isEn ? 'Save Alerts' : 'حفظ الإشعارات'}</button>
           </form>
         </div>
@@ -167,7 +172,11 @@ window.InsightsView = {
       try {
         const res = await fetch(`${state.hubUrl.replace(/\/+$/, '')}/api/rooms/${encodeURIComponent(state.roomCode)}/export?format=${format}`, {
           headers: { Authorization: `Bearer ${state.token}` },
+          signal: AbortSignal.timeout(10000),
         });
+        if (!res.ok) {
+          throw new Error(`Export failed (HTTP ${res.status})`);
+        }
         const content = await res.text();
         const saved = await window.meshdev.saveReportFile({
           defaultName: `meshdev-${state.roomCode}.${format}`,
@@ -184,25 +193,40 @@ window.InsightsView = {
 
     document.getElementById('decision-add-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const title = document.getElementById('dec-title').value.trim();
-      const body = document.getElementById('dec-body').value.trim();
-      await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/decisions`, {
-        method: 'POST',
-        body: JSON.stringify({ authorId: state.agentId || 'human', authorName: state.owner || 'Operator', title, body }),
-      });
-      toast(isEn ? 'Decision saved to project memory!' : 'تم حفظ القرار في ذاكرة المشروع!');
+      const titleEl = document.getElementById('dec-title');
+      const bodyEl = document.getElementById('dec-body');
+      const title = titleEl.value.trim();
+      const body = bodyEl.value.trim();
+      try {
+        await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/decisions`, {
+          method: 'POST',
+          body: JSON.stringify({ authorId: state.agentId || 'human', authorName: state.owner || 'Operator', title, body }),
+        });
+        titleEl.value = '';
+        bodyEl.value = '';
+        toast(isEn ? 'Decision saved to project memory!' : 'تم حفظ القرار في ذاكرة المشروع!');
+      } catch (err) {
+        toast(err.message);
+      }
     });
 
     document.getElementById('webhook-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
+        const clearSaved = Boolean(document.getElementById('wh-clear')?.checked);
+        const rawUrl = document.getElementById('wh-url').value.trim();
+        const rawChat = document.getElementById('wh-chat').value.trim();
+        const payload = { webhookType: document.getElementById('wh-type').value };
+        if (clearSaved) {
+          payload.webhookUrl = null;
+          payload.telegramChatId = null;
+        } else {
+          if (rawUrl) payload.webhookUrl = rawUrl;
+          if (rawChat) payload.telegramChatId = rawChat;
+        }
         await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/settings`, {
           method: 'POST',
-          body: JSON.stringify({
-            webhookType: document.getElementById('wh-type').value,
-            webhookUrl: document.getElementById('wh-url').value.trim() || null,
-            telegramChatId: document.getElementById('wh-chat').value.trim() || null,
-          }),
+          body: JSON.stringify(payload),
         });
         toast(isEn ? 'Alert settings saved!' : 'تم حفظ إعدادات الإشعارات!');
       } catch (err) {

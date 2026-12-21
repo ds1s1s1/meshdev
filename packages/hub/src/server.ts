@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -15,15 +16,18 @@ import {
   MeshSubmitInputSchema,
   PlanSliceSchema,
   RoomModeSchema,
+  SafeCliTokenSchema,
   WebhookTypeSchema,
+  type Room,
   type WsEvent,
 } from '@meshdev/protocol';
 import { z } from 'zod';
 import { extractBearerToken, verifyToken } from './auth.js';
 import { openMeshDatabase } from './db.js';
-import { MeshEngine, MeshError } from './engine.js';
+import { MeshEngine, MeshError, sanitizeRoomForClient, type AuthContext, type AuthRole } from './engine.js';
 import { createHubMcpServer } from './mcp.js';
 import { computeUsageInsights, exportHtmlReport, exportMarkdownReport } from './reports.js';
+import { assertSafeWebhookUrl } from './webhooks.js';
 
 const moduleDir =
   typeof import.meta !== 'undefined' && typeof import.meta.url === 'string'
@@ -46,6 +50,14 @@ interface WsClientMeta {
   ws: WebSocket;
   roomCode: string;
   agentId: string | null;
+  role: AuthRole;
+}
+
+interface WsTicket {
+  roomCode: string;
+  agentId: string | null;
+  role: AuthRole;
+  expiresAt: number;
 }
 
 export interface StartHubOptions {
@@ -73,16 +85,95 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown): void 
   res.end(JSON.stringify(data));
 }
 
+const ROOM_CODE_RE = /^[A-Za-z0-9_-]{3,32}$/;
+
+function isLoopbackAddress(remote?: string | null): boolean {
+  if (!remote) return false;
+  return remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+}
+
+function isProxiedRequest(req: IncomingMessage): boolean {
+  return Boolean(
+    req.headers['cf-connecting-ip'] ||
+    req.headers['cf-ray'] ||
+    req.headers['x-forwarded-for'] ||
+    req.headers['x-forwarded-host'] ||
+    req.headers['x-forwarded-proto'] ||
+    req.headers['x-real-ip'] ||
+    req.headers.forwarded
+  );
+}
+
+function isAllowedOrigin(origin: string | undefined, reqHost?: string): boolean {
+  if (!origin) return true;
+  if (origin === 'meshdev://app') return true;
+  const extra = (process.env.MESHDEV_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (extra.includes(origin)) return true;
+  try {
+    const u = new URL(origin);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    if (reqHost && u.host.toLowerCase() === reqHost.toLowerCase()) return true;
+    return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+function requireAdminOrDirectLoopback(
+  req: IncomingMessage,
+  adminSecret: string | undefined,
+  remoteErrorMsg: string
+): void {
+  if (adminSecret) {
+    const provided = extractBearerToken(req.headers.authorization);
+    if (!verifyToken(provided, adminSecret)) {
+      throw new MeshError('Unauthorized: invalid admin secret', 401);
+    }
+    return;
+  }
+  if (!isLoopbackAddress(req.socket.remoteAddress) || isProxiedRequest(req)) {
+    throw new MeshError(remoteErrorMsg, 401);
+  }
+}
+
+function sanitizePayloadForClient(event: WsEvent): WsEvent {
+  if (event.type === 'room.updated' && event.payload && typeof event.payload === 'object') {
+    return { ...event, payload: sanitizeRoomForClient(event.payload as Room) };
+  }
+  return event;
+}
+
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const cl = Number(req.headers['content-length'] ?? 0);
+  if (Number.isFinite(cl) && cl > MAX_JSON_BODY_BYTES) {
+    throw new MeshError('Request body too large', 413);
+  }
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.length;
-    if (total > MAX_JSON_BODY_BYTES) {
-      throw new MeshError('Request body too large', 413);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    req.destroy(new Error('Request body read timeout'));
+  }, 15_000);
+  try {
+    for await (const chunk of req) {
+      if (timedOut) throw new MeshError('Request body read timeout', 408);
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > MAX_JSON_BODY_BYTES) {
+        throw new MeshError('Request body too large', 413);
+      }
+      chunks.push(buf);
     }
-    chunks.push(buf);
+  } catch (err) {
+    if (err instanceof MeshError) throw err;
+    if (timedOut) throw new MeshError('Request body read timeout', 408);
+    throw new MeshError('Failed to read request body', 400);
+  } finally {
+    clearTimeout(timer);
   }
   const text = Buffer.concat(chunks).toString('utf8').trim();
   if (!text) return {};
@@ -102,22 +193,50 @@ function authorizeRoom(
   engine: MeshEngine,
   roomCode: string,
   req: IncomingMessage,
-  url: URL
-): void {
-  const secret = engine.getRoomSecret(roomCode);
-  if (!secret) throw new MeshError(`Room "${roomCode}" not found`, 404);
+  checkRateLimit: (key: string, maxPerMin?: number) => boolean
+): AuthContext {
+  const ip = req.socket.remoteAddress || 'unknown';
+  const secrets = ROOM_CODE_RE.test(roomCode) ? engine.getRoomAuthSecrets(roomCode) : null;
   const token =
     extractBearerToken(req.headers.authorization) ??
-    (typeof req.headers['x-meshdev-token'] === 'string' ? req.headers['x-meshdev-token'].trim() : null) ??
-    url.searchParams.get('token');
-  if (!verifyToken(token, secret)) {
-    throw new MeshError('Unauthorized: invalid or missing room token', 401);
+    (typeof req.headers['x-meshdev-token'] === 'string' ? req.headers['x-meshdev-token'].trim() : null);
+  if (secrets && token) {
+    if (verifyToken(token, secrets.operatorSecret)) {
+      return { role: 'operator', agentId: null };
+    }
+    const boundAgentId = engine.findAgentByToken(roomCode, token);
+    if (boundAgentId) {
+      return { role: 'agent', agentId: boundAgentId };
+    }
+    if (verifyToken(token, secrets.secret)) {
+      return { role: 'join', agentId: null };
+    }
+  }
+  if (!checkRateLimit(`authfail:${ip}`, 30)) {
+    throw new MeshError('Too many failed authentication attempts', 429);
+  }
+  throw new MeshError('Unauthorized: invalid or missing room token', 401);
+}
+
+function requireOperator(auth: AuthContext, action: string): void {
+  if (auth.role !== 'operator') {
+    throw new MeshError(`Forbidden: operator token required for ${action}`, 403);
+  }
+}
+
+function requireBoundAgentOrOperator(auth: AuthContext, claimedAgentId: string, fieldName = 'agentId'): void {
+  if (auth.role === 'operator') return;
+  if (auth.role !== 'agent' || !auth.agentId) {
+    throw new MeshError('Forbidden: join seat via /agents/join first and authenticate with agentToken', 403);
+  }
+  if (claimedAgentId !== auth.agentId) {
+    throw new MeshError(`Forbidden: ${fieldName} "${claimedAgentId}" does not match authenticated agent "${auth.agentId}"`, 403);
   }
 }
 
 function setCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
   const origin = req.headers.origin;
-  if (origin) {
+  if (origin && isAllowedOrigin(origin, req.headers.host)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
   }
@@ -153,29 +272,78 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
   const db = openMeshDatabase(dbPath);
   const engine = new MeshEngine(db);
   const wsClients = new Set<WsClientMeta>();
+  const wsTickets = new Map<string, WsTicket>();
 
-  const onEngineEvent = (event: WsEvent) => {
+  const issueWsTicket = (roomCode: string, role: AuthRole, agentId: string | null): string => {
+    const now = Date.now();
+    if (wsTickets.size > 1000) {
+      for (const [k, v] of wsTickets) if (v.expiresAt <= now) wsTickets.delete(k);
+    }
+    const ticket = crypto.randomBytes(24).toString('base64url');
+    wsTickets.set(ticket, { roomCode, role, agentId, expiresAt: now + 30_000 });
+    return ticket;
+  };
+
+  const rateHits = new Map<string, { count: number; resetAt: number }>();
+  const checkRateLimit = (key: string, maxPerMin = 120): boolean => {
+    const now = Date.now();
+    const entry = rateHits.get(key);
+    if (!entry || entry.resetAt <= now) {
+      rateHits.set(key, { count: 1, resetAt: now + 60_000 });
+      if (rateHits.size > 2000) {
+        for (const [k, v] of rateHits) if (v.resetAt <= now) rateHits.delete(k);
+      }
+      return true;
+    }
+    entry.count++;
+    return entry.count <= maxPerMin;
+  };
+
+  const onEngineEvent = (rawEvent: WsEvent) => {
+    const event = sanitizePayloadForClient(rawEvent);
     const serialized = JSON.stringify(event);
     for (const client of wsClients) {
       if (client.ws.readyState !== WebSocket.OPEN) continue;
       if (client.roomCode !== event.roomCode) continue;
-      client.ws.send(serialized);
+      if (client.ws.bufferedAmount > 4 * 1024 * 1024) {
+        client.ws.terminate();
+        wsClients.delete(client);
+        continue;
+      }
+      try {
+        client.ws.send(serialized);
+      } catch {
+        client.ws.terminate();
+        wsClients.delete(client);
+      }
     }
   };
   engine.on('event', onEngineEvent);
 
   const server = http.createServer(async (req, res) => {
+    const reqOrigin = req.headers.origin;
     setCorsHeaders(req, res);
+    if (reqOrigin && !isAllowedOrigin(reqOrigin, req.headers.host)) {
+      sendJson(res, 403, { error: 'Forbidden: origin not allowed' });
+      return;
+    }
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
       res.end();
       return;
     }
 
-    const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-    const pathname = decodeURIComponent(reqUrl.pathname);
-
     try {
+      let reqUrl: URL;
+      let pathname: string;
+      try {
+        reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+        pathname = decodeURIComponent(reqUrl.pathname);
+      } catch {
+        sendJson(res, 400, { error: 'Bad Request: malformed URL' });
+        return;
+      }
+
       if (pathname === '/health' && req.method === 'GET') {
         sendJson(res, 200, { ok: true, service: 'meshdev-hub', version: '0.2.0' });
         return;
@@ -190,7 +358,7 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
           .trim()
           .toUpperCase();
         if (!roomCode) throw new MeshError('Missing x-meshdev-room header or room query param', 400);
-        authorizeRoom(engine, roomCode, req, reqUrl);
+        const mcpAuth = authorizeRoom(engine, roomCode, req, checkRateLimit);
 
         if (req.method === 'DELETE') {
           res.writeHead(204);
@@ -198,11 +366,13 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
           return;
         }
 
+        const ac = new AbortController();
         const parsedBody = req.method === 'POST' ? await readJsonBody(req) : undefined;
-        const mcpServer = createHubMcpServer(engine, roomCode);
+        const mcpServer = createHubMcpServer(engine, roomCode, mcpAuth, ac.signal);
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
         await mcpServer.connect(transport);
         res.on('close', () => {
+          ac.abort();
           void transport.close();
           void mcpServer.close();
         });
@@ -211,30 +381,27 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
       }
 
       if (pathname === '/api/rooms' && req.method === 'GET') {
-        if (adminSecret) {
-          const provided = extractBearerToken(req.headers.authorization);
-          if (!verifyToken(provided, adminSecret)) throw new MeshError('Unauthorized', 401);
-        }
-        sendJson(res, 200, { rooms: engine.listRooms() });
+        requireAdminOrDirectLoopback(req, adminSecret, 'Unauthorized: admin secret required for remote room listing');
+        sendJson(res, 200, { rooms: engine.listRooms().map(sanitizeRoomForClient) });
         return;
       }
 
       if (pathname === '/api/rooms' && req.method === 'POST') {
-        if (adminSecret) {
-          const provided = extractBearerToken(req.headers.authorization);
-          if (!verifyToken(provided, adminSecret)) {
-            throw new MeshError('Unauthorized: invalid admin secret', 401);
-          }
+        const ip = req.socket.remoteAddress || 'unknown';
+        if (!checkRateLimit(`create:${ip}`, 30)) {
+          throw new MeshError('Too many room creation requests', 429);
         }
+        requireAdminOrDirectLoopback(req, adminSecret, 'Unauthorized: admin secret required for remote room creation');
         const parsed = z
           .object({
-            code: z.string().min(3).max(32).optional(),
+            code: z.string().regex(ROOM_CODE_RE, 'Room code must match ^[A-Za-z0-9_-]{3,32}$').optional(),
             name: z.string().min(1).max(120).optional(),
             mode: RoomModeSchema.optional(),
             turnBudget: z.number().int().min(1).max(500).optional(),
           })
           .parse(await readJsonBody(req));
-        sendJson(res, 201, engine.createRoom(parsed));
+        const created = engine.createRoom(parsed);
+        sendJson(res, 201, { ...created, room: sanitizeRoomForClient(created.room) });
         return;
       }
 
@@ -242,42 +409,57 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
       if (roomMatch) {
         const roomCode = roomMatch[1].toUpperCase();
         const subPath = roomMatch[2] || '';
-        authorizeRoom(engine, roomCode, req, reqUrl);
+        const auth = authorizeRoom(engine, roomCode, req, checkRateLimit);
 
         if (subPath === '' && req.method === 'GET') {
-          sendJson(res, 200, engine.getRoomSnapshot(roomCode));
+          const snap = engine.getRoomSnapshot(roomCode);
+          sendJson(res, 200, { ...snap, authRole: auth.role, room: sanitizeRoomForClient(snap.room) });
+          return;
+        }
+
+        if (subPath === '/ws-ticket' && req.method === 'POST') {
+          const raw = await readJsonBody(req);
+          const requestedAgentId = typeof raw.agentId === 'string' && raw.agentId.trim() ? raw.agentId.trim() : null;
+          const boundAgentId = auth.role === 'agent' ? auth.agentId : requestedAgentId;
+          const ticket = issueWsTicket(roomCode, auth.role, boundAgentId);
+          sendJson(res, 200, { ticket, expiresInSeconds: 30 });
           return;
         }
 
         // --- Agents & Squad Management ---
         if (subPath === '/agents/join' && req.method === 'POST') {
           const body = MeshJoinInputSchema.parse(await readJsonBody(req));
-          sendJson(res, 200, { agent: engine.joinAgent(roomCode, body) });
+          sendJson(res, 200, engine.joinAgentWithToken(roomCode, body, auth));
           return;
         }
 
         const agentProfileMatch = /^\/agents\/([^/]+)\/profile$/.exec(subPath);
         if (agentProfileMatch && req.method === 'POST') {
-          const agentId = decodeURIComponent(agentProfileMatch[1]);
+          const agentId = agentProfileMatch[1];
+          requireBoundAgentOrOperator(auth, agentId);
           const body = z
             .object({
               role: AgentRoleSchema.optional(),
-              model: z.string().max(64).nullable().optional(),
-              effort: z.string().max(24).nullable().optional(),
+              model: SafeCliTokenSchema.nullable().optional(),
+              effort: SafeCliTokenSchema.nullable().optional(),
               activity: z.string().max(160).optional(),
               turnBudget: z.number().int().min(0).max(500).optional(),
               ready: z.boolean().optional(),
               isLead: z.boolean().optional(),
-              color: z.string().max(16).optional(),
+              color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
             })
             .parse(await readJsonBody(req));
+          if (auth.role !== 'operator' && (body.isLead !== undefined || body.turnBudget !== undefined)) {
+            throw new MeshError('Forbidden: operator token required to change isLead or turnBudget', 403);
+          }
           sendJson(res, 200, { agent: engine.updateAgentProfile(roomCode, agentId, body) });
           return;
         }
 
         const agentCooldownMatch = /^\/agents\/([^/]+)\/cooldown$/.exec(subPath);
         if (agentCooldownMatch && req.method === 'POST') {
-          const agentId = decodeURIComponent(agentCooldownMatch[1]);
+          const agentId = agentCooldownMatch[1];
+          requireBoundAgentOrOperator(auth, agentId);
           const body = z
             .object({ minutes: z.number().min(0).max(360), reason: z.string().max(300).optional() })
             .parse(await readJsonBody(req));
@@ -287,7 +469,8 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
 
         const agentReassignMatch = /^\/agents\/([^/]+)\/reassign$/.exec(subPath);
         if (agentReassignMatch && req.method === 'POST') {
-          const fromAgentId = decodeURIComponent(agentReassignMatch[1]);
+          requireOperator(auth, 'reassigning agent work');
+          const fromAgentId = agentReassignMatch[1];
           const body = z.object({ toAgentId: z.string().nullable().optional() }).parse(await readJsonBody(req));
           sendJson(res, 200, engine.reassignAgentWork(roomCode, fromAgentId, body.toAgentId));
           return;
@@ -295,12 +478,14 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
 
         const agentDelMatch = /^\/agents\/([^/]+)$/.exec(subPath);
         if (agentDelMatch && req.method === 'DELETE') {
-          const agentId = decodeURIComponent(agentDelMatch[1]);
+          requireOperator(auth, 'removing an agent');
+          const agentId = agentDelMatch[1];
           sendJson(res, 200, { removed: engine.kickAgent(roomCode, agentId) });
           return;
         }
 
         if (subPath === '/ready-check' && req.method === 'POST') {
+          requireOperator(auth, 'ready-check');
           sendJson(res, 200, { agents: engine.requestReadyCheck(roomCode) });
           return;
         }
@@ -308,7 +493,13 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
         // --- Messages & Search ---
         if (subPath === '/messages' && req.method === 'POST') {
           const body = MeshSendInputSchema.parse(await readJsonBody(req));
-          sendJson(res, 201, engine.sendMessage(roomCode, body));
+          if (body.msgType === 'human_directive') {
+            requireOperator(auth, 'sending human_directive messages');
+          } else {
+            requireBoundAgentOrOperator(auth, body.senderId, 'senderId');
+          }
+          const sent = engine.sendMessage(roomCode, body);
+          sendJson(res, 201, { ...sent, room: sanitizeRoomForClient(sent.room) });
           return;
         }
 
@@ -325,6 +516,7 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
         }
 
         if (subPath === '/plans' && req.method === 'POST') {
+          requireOperator(auth, 'creating a mission plan');
           const body = z
             .object({
               title: z.string().min(1).max(160),
@@ -340,7 +532,7 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
 
         const planActionMatch = /^\/plans\/([^/]+)\/(propose|revise|signoff|approve|execute)$/.exec(subPath);
         if (planActionMatch && req.method === 'POST') {
-          const planId = decodeURIComponent(planActionMatch[1]);
+          const planId = planActionMatch[1];
           const action = planActionMatch[2];
           const raw = await readJsonBody(req);
 
@@ -348,10 +540,18 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
             const parsed = z
               .object({ slices: z.array(PlanSliceSchema).min(1), authorId: z.string().optional() })
               .parse(raw);
-            sendJson(res, 200, { plan: engine.proposePlan(roomCode, planId, parsed.slices, parsed.authorId) });
+            if (auth.role !== 'operator') {
+              requireBoundAgentOrOperator(auth, parsed.authorId ?? '', 'authorId');
+            }
+            sendJson(
+              res,
+              200,
+              { plan: engine.proposePlan(roomCode, planId, parsed.slices, auth.role === 'agent' ? auth.agentId! : parsed.authorId) }
+            );
             return;
           }
           if (action === 'revise') {
+            requireOperator(auth, 'revising a plan');
             const parsed = z
               .object({ note: z.string().min(1).max(4000), authorName: z.string().optional() })
               .parse(raw);
@@ -362,34 +562,37 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
             const parsed = z
               .object({ agentId: z.string().min(1), approved: z.boolean().default(true) })
               .parse(raw);
+            requireBoundAgentOrOperator(auth, parsed.agentId);
             sendJson(res, 200, { plan: engine.signOffPlan(roomCode, planId, parsed.agentId, parsed.approved) });
             return;
           }
           if (action === 'approve') {
+            requireOperator(auth, 'approving a plan');
             const parsed = z.object({ authorName: z.string().optional() }).parse(raw);
             sendJson(res, 200, engine.approvePlan(roomCode, planId, parsed));
             return;
           }
           const parsed = z
             .object({
-              targetAgentId: z.string().nullable().optional(),
-              model: z.string().nullable().optional(),
-              effort: z.string().nullable().optional(),
+              targetAgentId: z.string().max(64).nullable().optional(),
+              model: SafeCliTokenSchema.nullable().optional(),
+              effort: SafeCliTokenSchema.nullable().optional(),
             })
             .parse(raw);
-          sendJson(res, 200, engine.executePlan(roomCode, planId, parsed));
+          sendJson(res, 200, engine.executePlan(roomCode, planId, parsed, auth.role === 'operator'));
           return;
         }
 
         const slicePatchMatch = /^\/plans\/([^/]+)\/slices\/([^/]+)$/.exec(subPath);
         if (slicePatchMatch && req.method === 'PATCH') {
-          const planId = decodeURIComponent(slicePatchMatch[1]);
-          const sliceId = decodeURIComponent(slicePatchMatch[2]);
+          requireOperator(auth, 'editing plan slices');
+          const planId = slicePatchMatch[1];
+          const sliceId = slicePatchMatch[2];
           const patch = z
             .object({
               assignee: z.string().max(64).nullable().optional(),
-              model: z.string().max(64).nullable().optional(),
-              effort: z.string().max(24).nullable().optional(),
+              model: SafeCliTokenSchema.nullable().optional(),
+              effort: SafeCliTokenSchema.nullable().optional(),
               expectedFiles: z.array(z.string().max(256)).optional(),
               title: z.string().min(1).max(160).optional(),
               description: z.string().max(4000).optional(),
@@ -406,6 +609,9 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
         }
 
         if (subPath === '/tasks' && req.method === 'POST') {
+          if (auth.role === 'join') {
+            throw new MeshError('Forbidden: agentToken or operator token required to create tasks', 403);
+          }
           const body = z
             .object({
               title: z.string().min(1).max(160),
@@ -418,7 +624,11 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
               createdBy: z.string().optional(),
             })
             .parse(await readJsonBody(req));
-          sendJson(res, 201, { task: engine.createTask(roomCode, body) });
+          sendJson(
+            res,
+            201,
+            { task: engine.createTask(roomCode, { ...body, createdBy: auth.role === 'agent' ? auth.agentId! : body.createdBy }) }
+          );
           return;
         }
 
@@ -429,18 +639,23 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
           const raw = await readJsonBody(req);
           if (action === 'claim') {
             const { agentId } = z.object({ agentId: z.string().min(1) }).parse(raw);
+            requireBoundAgentOrOperator(auth, agentId);
             sendJson(res, 200, { task: engine.claimTask(roomCode, taskId, agentId) });
             return;
           }
           if (action === 'submit') {
-            sendJson(res, 200, engine.submitTask(roomCode, MeshSubmitInputSchema.parse({ ...raw, taskId })));
+            const parsed = MeshSubmitInputSchema.parse({ ...raw, taskId });
+            requireBoundAgentOrOperator(auth, parsed.agentId);
+            sendJson(res, 200, engine.submitTask(roomCode, parsed));
             return;
           }
           if (action === 'merge') {
-            sendJson(res, 200, { task: engine.markTaskMerged(roomCode, taskId) });
+            sendJson(res, 200, { task: engine.markTaskMerged(roomCode, taskId, auth.role === 'operator') });
             return;
           }
-          sendJson(res, 200, engine.reviewTask(roomCode, MeshReviewInputSchema.parse({ ...raw, taskId })));
+          const parsed = MeshReviewInputSchema.parse({ ...raw, taskId });
+          requireBoundAgentOrOperator(auth, parsed.reviewerId, 'reviewerId');
+          sendJson(res, 200, engine.reviewTask(roomCode, parsed));
           return;
         }
 
@@ -462,6 +677,7 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
             return;
           }
           if (!parsed.agentId) throw new MeshError('agentId is required', 400);
+          requireBoundAgentOrOperator(auth, parsed.agentId);
           if (parsed.action === 'acquire') {
             if (!parsed.pattern) throw new MeshError('pattern is required', 400);
             sendJson(res, 201, {
@@ -497,6 +713,7 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
 
         const lockDelMatch = /^\/locks\/([^/]+)$/.exec(subPath);
         if (lockDelMatch && req.method === 'DELETE') {
+          requireOperator(auth, 'force-releasing a lock');
           sendJson(res, 200, { released: engine.forceReleaseLock(roomCode, lockDelMatch[1]) });
           return;
         }
@@ -516,6 +733,7 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
               content: z.string(),
             })
             .parse(await readJsonBody(req));
+          requireBoundAgentOrOperator(auth, body.createdBy, 'createdBy');
           sendJson(res, 201, { artifact: engine.putArtifact(roomCode, body) });
           return;
         }
@@ -542,23 +760,40 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
               planId: z.string().nullable().optional(),
             })
             .parse(await readJsonBody(req));
+          requireBoundAgentOrOperator(auth, body.authorId, 'authorId');
           sendJson(res, 201, { decision: engine.addDecision(roomCode, body) });
           return;
         }
 
         if (subPath === '/insights' && req.method === 'GET') {
-          sendJson(res, 200, computeUsageInsights(engine.getRoomSnapshot(roomCode)));
+          sendJson(
+            res,
+            200,
+            computeUsageInsights(
+              engine.getRoomSnapshot(roomCode),
+              engine.getMessageStats(roomCode),
+              engine.getTaskAndDecisionStats(roomCode)
+            )
+          );
           return;
         }
 
         if (subPath === '/export' && req.method === 'GET') {
           const format = (reqUrl.searchParams.get('format') ?? 'md').toLowerCase();
           const snap = engine.getRoomSnapshot(roomCode);
+          const safeFileCode = roomCode.replace(/[^A-Za-z0-9_-]/g, '_');
           if (format === 'html') {
-            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.writeHead(200, {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
+              'Content-Disposition': `attachment; filename="meshdev-${safeFileCode}.html"`,
+            });
             res.end(exportHtmlReport(snap));
           } else {
-            res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' });
+            res.writeHead(200, {
+              'Content-Type': 'text/markdown; charset=utf-8',
+              'Content-Disposition': `attachment; filename="meshdev-${safeFileCode}.md"`,
+            });
             res.end(exportMarkdownReport(snap));
           }
           return;
@@ -567,39 +802,46 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
         // --- Git Sync & Room Controls ---
         if (subPath === '/git-sync' && req.method === 'POST') {
           const body = MeshGitSyncInputSchema.parse(await readJsonBody(req));
+          requireBoundAgentOrOperator(auth, body.agentId);
           sendJson(res, 200, engine.recordGitSync(roomCode, body));
           return;
         }
 
         if (subPath === '/pause' && req.method === 'POST') {
-          sendJson(res, 200, { room: engine.pauseRoom(roomCode) });
+          requireOperator(auth, 'pausing the room');
+          sendJson(res, 200, { room: sanitizeRoomForClient(engine.pauseRoom(roomCode)) });
           return;
         }
 
         if (subPath === '/emergency-stop' && req.method === 'POST') {
+          requireOperator(auth, 'emergency STOP ALL');
           const { reason } = z.object({ reason: z.string().max(300).optional() }).parse(await readJsonBody(req));
-          sendJson(res, 200, { room: engine.emergencyStop(roomCode, reason) });
+          sendJson(res, 200, { room: sanitizeRoomForClient(engine.emergencyStop(roomCode, reason)) });
           return;
         }
 
         if (subPath === '/resume' && req.method === 'POST') {
-          sendJson(res, 200, { room: engine.resumeRoom(roomCode) });
+          requireOperator(auth, 'resuming the room');
+          sendJson(res, 200, { room: sanitizeRoomForClient(engine.resumeRoom(roomCode)) });
           return;
         }
 
         if (subPath === '/budget' && req.method === 'POST') {
+          requireOperator(auth, 'updating turn budget');
           const { delta } = z.object({ delta: z.number().int().min(1).max(200).default(5) }).parse(await readJsonBody(req));
-          sendJson(res, 200, { room: engine.addTurnBudget(roomCode, delta) });
+          sendJson(res, 200, { room: sanitizeRoomForClient(engine.addTurnBudget(roomCode, delta)) });
           return;
         }
 
         if (subPath === '/mode' && req.method === 'POST') {
+          requireOperator(auth, 'changing room mode');
           const { mode } = z.object({ mode: RoomModeSchema }).parse(await readJsonBody(req));
-          sendJson(res, 200, { room: engine.updateRoomMode(roomCode, mode) });
+          sendJson(res, 200, { room: sanitizeRoomForClient(engine.updateRoomMode(roomCode, mode)) });
           return;
         }
 
         if (subPath === '/settings' && req.method === 'POST') {
+          requireOperator(auth, 'changing room settings');
           const body = z
             .object({
               ecoMode: z.boolean().optional(),
@@ -609,7 +851,23 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
               telegramChatId: z.string().max(64).nullable().optional(),
             })
             .parse(await readJsonBody(req));
-          sendJson(res, 200, { room: engine.updateRoomSettings(roomCode, body) });
+          const patch = {
+            ...body,
+            webhookUrl:
+              typeof body.webhookUrl === 'string' && body.webhookUrl.includes('***') ? undefined : body.webhookUrl,
+            telegramChatId:
+              typeof body.telegramChatId === 'string' && body.telegramChatId.includes('***')
+                ? undefined
+                : body.telegramChatId,
+          };
+          if (patch.webhookUrl) {
+            try {
+              await assertSafeWebhookUrl(patch.webhookUrl);
+            } catch (err) {
+              throw new MeshError(err instanceof Error ? err.message : 'Unsafe webhook URL', 400);
+            }
+          }
+          sendJson(res, 200, { room: sanitizeRoomForClient(engine.updateRoomSettings(roomCode, patch)) });
           return;
         }
 
@@ -634,40 +892,105 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
     }
   });
 
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+  const wsAlive = new WeakMap<WebSocket, boolean>();
+  const pingInterval = setInterval(() => {
+    for (const client of wsClients) {
+      if (wsAlive.get(client.ws) === false) {
+        client.ws.terminate();
+        wsClients.delete(client);
+        continue;
+      }
+      wsAlive.set(client.ws, false);
+      try {
+        client.ws.ping();
+      } catch {
+        client.ws.terminate();
+        wsClients.delete(client);
+      }
+    }
+  }, 30_000);
+  pingInterval.unref();
 
   server.on('upgrade', (req, socket, head) => {
-    const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    let reqUrl: URL;
+    try {
+      reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    } catch {
+      socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     if (reqUrl.pathname !== '/ws') {
       socket.destroy();
       return;
     }
-    const roomCode = (reqUrl.searchParams.get('room') ?? '').trim().toUpperCase();
-    try {
-      authorizeRoom(engine, roomCode, req, reqUrl);
-    } catch {
-      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+    const origin = req.headers.origin;
+    if (origin && !isAllowedOrigin(origin, req.headers.host)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       socket.destroy();
       return;
     }
+    const ip = req.socket.remoteAddress || 'unknown';
+    if (!checkRateLimit(`ws:${ip}`, 60)) {
+      socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    const roomCode = (reqUrl.searchParams.get('room') ?? '').trim().toUpperCase();
+    const ticketParam = reqUrl.searchParams.get('ticket');
+    let wsAuth: AuthContext;
+    let agentId: string | null = reqUrl.searchParams.get('agentId')?.trim() || null;
 
-    const agentId = reqUrl.searchParams.get('agentId')?.trim() || null;
+    if (ticketParam) {
+      const entry = wsTickets.get(ticketParam);
+      wsTickets.delete(ticketParam); // Single-use: consume immediately
+      if (!entry || entry.expiresAt <= Date.now() || entry.roomCode !== roomCode) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      wsAuth = { role: entry.role, agentId: entry.agentId };
+      agentId = entry.role === 'agent' ? entry.agentId : (agentId || entry.agentId);
+    } else {
+      try {
+        // Long-lived tokens are accepted ONLY in Authorization/x-meshdev-token headers, never query strings.
+        wsAuth = authorizeRoom(engine, roomCode, req, checkRateLimit);
+      } catch (err) {
+        const code = err instanceof MeshError && err.statusCode === 429 ? 429 : 401;
+        const reason = code === 429 ? 'Too Many Requests' : 'Unauthorized';
+        socket.write(`HTTP/1.1 ${code} ${reason}\r\n\r\n`);
+        socket.destroy();
+        return;
+      }
+      if (wsAuth.role === 'agent') agentId = wsAuth.agentId;
+    }
+
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const meta: WsClientMeta = { ws, roomCode, agentId };
+      const meta: WsClientMeta = { ws, roomCode, agentId, role: wsAuth.role };
       wsClients.add(meta);
+      wsAlive.set(ws, true);
+      ws.on('pong', () => wsAlive.set(ws, true));
 
       if (agentId) {
         engine.setAgentPresence(roomCode, agentId, 'online');
       }
 
-      ws.send(
-        JSON.stringify({
-          type: 'snapshot',
-          roomCode,
-          timestamp: new Date().toISOString(),
-          payload: engine.getRoomSnapshot(roomCode),
-        })
-      );
+      const snap = engine.getRoomSnapshot(roomCode);
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'snapshot',
+            roomCode,
+            timestamp: new Date().toISOString(),
+            payload: { ...snap, room: sanitizeRoomForClient(snap.room) },
+          })
+        );
+      } catch {
+        ws.terminate();
+        wsClients.delete(meta);
+        return;
+      }
 
       ws.on('close', () => {
         wsClients.delete(meta);
@@ -704,12 +1027,14 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
     host,
     url: `http://${displayHost}:${boundPort}`,
     close: async () => {
+      clearInterval(pingInterval);
       engine.off('event', onEngineEvent);
       for (const client of wsClients) {
         client.ws.terminate();
       }
       wsClients.clear();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
+      server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       db.close();
     },

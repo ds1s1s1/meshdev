@@ -20,7 +20,8 @@ if (!fs.existsSync(hooksDir)) {
 
 const hookPath = path.join(hooksDir, 'pre-commit');
 const marker = '# meshdev-pre-commit-guard';
-const snippet = `\n${marker}\nnode "${guardScript}" || exit $?\n`;
+const escapedGuard = guardScript.replace(/(["\\$`])/g, '\\$1');
+const snippet = `\n${marker}\nnode "${escapedGuard}" || exit $?\n`;
 
 if (fs.existsSync(hookPath)) {
   const existing = fs.readFileSync(hookPath, 'utf8');

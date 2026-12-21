@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   ACTIONABLE_MESSAGE_TYPES,
   SQUAD_COLORS,
+  isSafeCliToken,
   normalizeRepoPath,
   pathsOverlap,
   type AgentCard,
@@ -30,7 +31,7 @@ import {
   type WsEvent,
   type WsEventType,
 } from '@meshdev/protocol';
-import { generateRoomCode, generateSecret } from './auth.js';
+import { generateRoomCode, generateSecret, verifyToken } from './auth.js';
 import { sendRoomWebhook } from './webhooks.js';
 
 export class MeshError extends Error {
@@ -71,12 +72,36 @@ function parseJsonObject<T extends Record<string, unknown>>(value: unknown, fall
 
 function sanitizeFtsQuery(raw: string): string {
   const tokens = raw
+    .slice(0, 200)
     .trim()
     .split(/[^\p{L}\p{N}_-]+/u)
     .map((t) => t.trim())
     .filter((t) => t.length > 0);
-  if (tokens.length === 0) return '';
-  return tokens.map((t) => `"${t.replace(/"/g, '""')}"*`).join(' AND ');
+  const unique = [...new Set(tokens)].slice(0, 12);
+  if (unique.length === 0) return '';
+  return unique.map((t) => `"${t.replace(/"/g, '""')}"*`).join(' AND ');
+}
+
+export function sanitizeRoomForClient(room: Room): Room {
+  let maskedWebhook: string | null = null;
+  if (room.webhookUrl) {
+    try {
+      const u = new URL(room.webhookUrl);
+      maskedWebhook = `${u.protocol}//${u.host}/***`;
+    } catch {
+      maskedWebhook = '***';
+    }
+  }
+  const maskedChat = room.telegramChatId
+    ? room.telegramChatId.length <= 4
+      ? '***'
+      : `***${room.telegramChatId.slice(-3)}`
+    : null;
+  return { ...room, webhookUrl: maskedWebhook, telegramChatId: maskedChat };
+}
+
+function isMaskedSecretSentinel(value: unknown): boolean {
+  return typeof value === 'string' && value.includes('***');
 }
 
 function mapRoomRow(row: Record<string, unknown>): Room {
@@ -232,10 +257,18 @@ function mapDecisionRow(row: Record<string, unknown>): DecisionEntry {
   };
 }
 
+export type AuthRole = 'operator' | 'agent' | 'join';
+
+export interface AuthContext {
+  role: AuthRole;
+  agentId: string | null;
+}
+
 export interface CreateRoomOptions {
   code?: string;
   name?: string;
   secret?: string;
+  operatorSecret?: string;
   mode?: RoomMode;
   turnBudget?: number;
 }
@@ -268,7 +301,7 @@ export class MeshEngine extends EventEmitter {
     return rows.map(mapRoomRow);
   }
 
-  createRoom(opts: CreateRoomOptions = {}): { room: Room; secret: string } {
+  createRoom(opts: CreateRoomOptions = {}): { room: Room; secret: string; operatorSecret: string } {
     const code = (opts.code || generateRoomCode()).toUpperCase();
     const existing = this.db.prepare('SELECT code FROM rooms WHERE code = ?').get(code);
     if (existing) {
@@ -276,25 +309,52 @@ export class MeshEngine extends EventEmitter {
     }
     const name = (opts.name || `Room ${code}`).trim();
     const secret = opts.secret || generateSecret();
+    const operatorSecret = opts.operatorSecret || generateSecret();
     const mode: RoomMode = opts.mode || 'plan';
     const turnBudget = typeof opts.turnBudget === 'number' ? Math.max(0, Math.floor(opts.turnBudget)) : 8;
     const ts = nowIso();
 
     this.db
       .prepare(
-        `INSERT INTO rooms (code, name, secret, mode, status, turn_budget, turns_used, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'active', ?, 0, ?, ?)`
+        `INSERT INTO rooms (code, name, secret, operator_secret, mode, status, turn_budget, turns_used, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'active', ?, 0, ?, ?)`
       )
-      .run(code, name, secret, mode, turnBudget, ts, ts);
+      .run(code, name, secret, operatorSecret, mode, turnBudget, ts, ts);
 
     const room = this.getRoom(code);
     this.emitWs(code, 'room.updated', room);
-    return { room, secret };
+    return { room, secret, operatorSecret };
   }
 
   getRoomSecret(roomCode: string): string | null {
     const row = this.db.prepare('SELECT secret FROM rooms WHERE code = ?').get(roomCode.toUpperCase());
     return row ? String(row.secret) : null;
+  }
+
+  getRoomAuthSecrets(roomCode: string): { secret: string; operatorSecret: string } | null {
+    const code = roomCode.toUpperCase();
+    const row = this.db.prepare('SELECT secret, operator_secret FROM rooms WHERE code = ?').get(code);
+    if (!row) return null;
+    let operatorSecret = row.operator_secret ? String(row.operator_secret) : '';
+    if (!operatorSecret) {
+      // Lazily mint a distinct operatorSecret for legacy rooms so shared room secrets stay downgraded to join scope.
+      operatorSecret = generateSecret();
+      this.db.prepare('UPDATE rooms SET operator_secret = ? WHERE code = ?').run(operatorSecret, code);
+    }
+    return { secret: String(row.secret), operatorSecret };
+  }
+
+  findAgentByToken(roomCode: string, token: string): string | null {
+    if (!token) return null;
+    const rows = this.db
+      .prepare('SELECT agent_id, agent_token FROM agents WHERE room_code = ? AND agent_token IS NOT NULL')
+      .all(roomCode.toUpperCase());
+    for (const r of rows) {
+      if (r.agent_token && verifyToken(token, String(r.agent_token))) {
+        return String(r.agent_id);
+      }
+    }
+    return null;
   }
 
   getRoom(roomCode: string): Room {
@@ -312,11 +372,82 @@ export class MeshEngine extends EventEmitter {
       room: this.getRoom(code),
       agents: this.listAgents(code),
       messages: this.listMessages(code, 250),
-      tasks: this.listTasks(code),
+      tasks: this.listTasks(code).slice(-200),
       locks: this.listLocks(code),
-      artifacts: this.listArtifacts(code),
-      plans: this.listPlans(code),
-      decisions: this.listDecisions(code),
+      artifacts: this.listArtifacts(code).slice(0, 100),
+      plans: this.listPlans(code).slice(0, 50),
+      decisions: this.listDecisions(code).slice(0, 100),
+    };
+  }
+
+  getMessageStats(roomCode: string): { totalMessages: number; bySender: Map<string, number>; byModel: Record<string, number> } {
+    const code = roomCode.toUpperCase();
+    const totalRow = this.db.prepare('SELECT COUNT(*) as cnt FROM messages WHERE room_code = ?').get(code);
+    const senderRows = this.db
+      .prepare('SELECT sender_id, COUNT(*) as cnt FROM messages WHERE room_code = ? GROUP BY sender_id')
+      .all(code);
+    const modelRows = this.db
+      .prepare('SELECT model, effort, COUNT(*) as cnt FROM messages WHERE room_code = ? AND model IS NOT NULL GROUP BY model, effort')
+      .all(code);
+    const bySender = new Map<string, number>();
+    for (const r of senderRows) bySender.set(String(r.sender_id), Number(r.cnt));
+    const byModel: Record<string, number> = {};
+    for (const r of modelRows) {
+      const m = String(r.model);
+      const ef = r.effort ? String(r.effort) : '';
+      byModel[ef ? `${m} (${ef})` : m] = Number(r.cnt);
+    }
+    return { totalMessages: Number(totalRow?.cnt ?? 0), bySender, byModel };
+  }
+
+  getTaskAndDecisionStats(roomCode: string): {
+    totalTasks: number;
+    tasksDone: number;
+    tasksMerged: number;
+    totalDecisions: number;
+    doneByAssignee: Map<string, number>;
+    reviewsByReviewer: Map<string, number>;
+    doneByModel: Record<string, number>;
+  } {
+    const code = roomCode.toUpperCase();
+    const totals = this.db
+      .prepare(
+        `SELECT COUNT(*) as total,
+                SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) as done_cnt,
+                SUM(CASE WHEN merged_at IS NOT NULL THEN 1 ELSE 0 END) as merged_cnt
+         FROM tasks WHERE room_code = ?`
+      )
+      .get(code);
+    const decTotal = this.db.prepare('SELECT COUNT(*) as cnt FROM decisions WHERE room_code = ?').get(code);
+    const assigneeRows = this.db
+      .prepare("SELECT assignee, COUNT(*) as cnt FROM tasks WHERE room_code = ? AND status = 'done' AND assignee IS NOT NULL GROUP BY assignee")
+      .all(code);
+    const reviewerRows = this.db
+      .prepare('SELECT reviewer, COUNT(*) as cnt FROM tasks WHERE room_code = ? AND reviewer IS NOT NULL GROUP BY reviewer')
+      .all(code);
+    const modelRows = this.db
+      .prepare(
+        "SELECT assigned_model, assigned_effort, COUNT(*) as cnt FROM tasks WHERE room_code = ? AND status = 'done' AND assigned_model IS NOT NULL GROUP BY assigned_model, assigned_effort"
+      )
+      .all(code);
+    const doneByAssignee = new Map<string, number>();
+    for (const r of assigneeRows) doneByAssignee.set(String(r.assignee), Number(r.cnt));
+    const reviewsByReviewer = new Map<string, number>();
+    for (const r of reviewerRows) reviewsByReviewer.set(String(r.reviewer), Number(r.cnt));
+    const doneByModel: Record<string, number> = {};
+    for (const r of modelRows) {
+      const m = String(r.assigned_model);
+      const ef = r.assigned_effort ? String(r.assigned_effort) : '';
+      doneByModel[ef ? `${m} (${ef})` : m] = Number(r.cnt);
+    }
+    return {
+      totalTasks: Number(totals?.total ?? 0),
+      tasksDone: Number(totals?.done_cnt ?? 0),
+      tasksMerged: Number(totals?.merged_cnt ?? 0),
+      totalDecisions: Number(decTotal?.cnt ?? 0),
+      doneByAssignee,
+      reviewsByReviewer,
+      doneByModel,
     };
   }
 
@@ -343,13 +474,18 @@ export class MeshEngine extends EventEmitter {
     const current = this.getRoom(code);
     const ecoMode = patch.ecoMode ?? current.ecoMode;
     const humanGates: HumanGates = { ...current.humanGates, ...(patch.humanGates ?? {}) };
-    const webhookUrl = patch.webhookUrl !== undefined ? (patch.webhookUrl?.trim() || null) : current.webhookUrl;
+    const webhookUrl =
+      patch.webhookUrl !== undefined && !isMaskedSecretSentinel(patch.webhookUrl)
+        ? (patch.webhookUrl?.trim() || null)
+        : current.webhookUrl;
     if (webhookUrl && !/^https:\/\//i.test(webhookUrl)) {
       throw new MeshError('Webhook URL must start with https://', 400);
     }
     const webhookType: WebhookType = patch.webhookType ?? current.webhookType;
     const telegramChatId =
-      patch.telegramChatId !== undefined ? (patch.telegramChatId?.trim() || null) : current.telegramChatId;
+      patch.telegramChatId !== undefined && !isMaskedSecretSentinel(patch.telegramChatId)
+        ? (patch.telegramChatId?.trim() || null)
+        : current.telegramChatId;
 
     this.db
       .prepare(
@@ -414,11 +550,43 @@ export class MeshEngine extends EventEmitter {
 
   // --- Squad Management (1 Antigravity + N Claude/Cursor friends) ---
 
-  joinAgent(roomCode: string, input: MeshJoinInput): AgentCard {
+  joinAgent(
+    roomCode: string,
+    input: MeshJoinInput,
+    auth: AuthContext = { role: 'operator', agentId: null }
+  ): AgentCard {
+    return this.joinAgentWithToken(roomCode, input, auth).agent;
+  }
+
+  joinAgentWithToken(
+    roomCode: string,
+    input: MeshJoinInput,
+    auth: AuthContext = { role: 'operator', agentId: null }
+  ): { agent: AgentCard; agentToken: string } {
     const code = roomCode.toUpperCase();
     this.getRoom(code);
     const existingAgents = this.listAgents(code);
     const existing = existingAgents.find((a) => a.agentId === input.agentId);
+    const existingTokenRow = existing
+      ? this.db
+          .prepare('SELECT agent_token FROM agents WHERE room_code = ? AND agent_id = ?')
+          .get(code, input.agentId)
+      : undefined;
+    const existingToken = existingTokenRow?.agent_token ? String(existingTokenRow.agent_token) : null;
+
+    if (auth.role === 'agent') {
+      if (auth.agentId !== input.agentId) {
+        throw new MeshError(`Agent token is bound to "${auth.agentId}" and cannot register "${input.agentId}"`, 403);
+      }
+    } else if (auth.role === 'join' && existing && existingToken) {
+      throw new MeshError(
+        `Agent ID "${input.agentId}" is already claimed. Use your agentToken to reconnect or ask the operator to reset it.`,
+        409
+      );
+    }
+
+    const agentToken = existingToken || generateSecret();
+    const safeTurnBudget = auth.role === 'operator' ? (input.turnBudget ?? 0) : 0;
 
     const usedColors = new Set(existingAgents.map((a) => a.color));
     const pickedColor =
@@ -429,7 +597,15 @@ export class MeshEngine extends EventEmitter {
         : SQUAD_COLORS.find((c) => !usedColors.has(c)) || SQUAD_COLORS[existingAgents.length % SQUAD_COLORS.length]);
 
     const hasLead = existingAgents.some((a) => a.isLead);
-    const isLead = existing ? existing.isLead : !hasLead || input.runtime === 'antigravity';
+    const hasAntigravityLead = existingAgents.some((a) => a.isLead && a.runtime === 'antigravity');
+    const isLead = existing
+      ? existing.isLead
+      : input.runtime === 'antigravity' && !hasAntigravityLead
+        ? true
+        : !hasLead;
+    if (isLead) {
+      this.db.prepare('UPDATE agents SET is_lead = 0 WHERE room_code = ? AND agent_id != ?').run(code, input.agentId);
+    }
     const ts = nowIso();
 
     this.db
@@ -437,8 +613,8 @@ export class MeshEngine extends EventEmitter {
         `INSERT INTO agents (
           room_code, agent_id, name, runtime, owner, role, capabilities_json,
           color, is_lead, activity, ready, model, effort, turn_budget,
-          git_branch, git_commit, status, last_seen_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'online', ?)
+          git_branch, git_commit, status, last_seen_at, agent_token
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'online', ?, ?)
         ON CONFLICT(room_code, agent_id) DO UPDATE SET
           name = excluded.name,
           runtime = excluded.runtime,
@@ -453,7 +629,8 @@ export class MeshEngine extends EventEmitter {
           git_branch = COALESCE(excluded.git_branch, agents.git_branch),
           git_commit = COALESCE(excluded.git_commit, agents.git_commit),
           status = 'online',
-          last_seen_at = excluded.last_seen_at`
+          last_seen_at = excluded.last_seen_at,
+          agent_token = COALESCE(agents.agent_token, excluded.agent_token)`
       )
       .run(
         code,
@@ -468,10 +645,11 @@ export class MeshEngine extends EventEmitter {
         input.activity ?? 'ready',
         input.model ?? null,
         input.effort ?? null,
-        input.turnBudget ?? 0,
+        safeTurnBudget,
         input.gitBranch ?? null,
         input.gitCommit ?? null,
-        ts
+        ts,
+        agentToken
       );
 
     const row = this.db
@@ -479,7 +657,7 @@ export class MeshEngine extends EventEmitter {
       .get(code, input.agentId);
     const agent = mapAgentRow(row!);
     this.emitWs(code, 'agent.updated', agent);
-    return agent;
+    return { agent, agentToken };
   }
 
   getAgent(roomCode: string, agentId: string): AgentCard | null {
@@ -604,7 +782,7 @@ export class MeshEngine extends EventEmitter {
       this.emitWs(code, 'task.updated', updated);
     }
 
-    return { releasedLocks: lockRes.changes, transferredTasks: transferred };
+    return { releasedLocks: Number(lockRes.changes), transferredTasks: transferred };
   }
 
   kickAgent(roomCode: string, agentId: string): boolean {
@@ -833,8 +1011,35 @@ export class MeshEngine extends EventEmitter {
         reviewCounts.set(rev, (reviewCounts.get(rev) ?? 0) + 1);
       }
     }
-    pool.sort((a, b) => (reviewCounts.get(a.agentId) ?? 0) - (reviewCounts.get(b.agentId) ?? 0));
+    pool.sort((a, b) => {
+      const diff = (reviewCounts.get(a.agentId) ?? 0) - (reviewCounts.get(b.agentId) ?? 0);
+      if (diff !== 0) return diff;
+      if (b.lastSeenAt !== a.lastSeenAt) return b.lastSeenAt.localeCompare(a.lastSeenAt);
+      return a.agentId.localeCompare(b.agentId);
+    });
     return pool[0].agentId;
+  }
+
+  private assertNoCyclicDependencies(roomCode: string, newId: string, blockedBy: string[]): void {
+    const allTasks = new Map<string, string[]>();
+    for (const t of this.listTasks(roomCode)) {
+      allTasks.set(t.id, t.blockedBy);
+    }
+    for (const dep of blockedBy) {
+      if (dep === newId) throw new MeshError(`Task "${newId}" cannot depend on itself`, 400);
+      if (!allTasks.has(dep)) {
+        throw new MeshError(`Dependency task "${dep}" does not exist in room "${roomCode}"`, 400);
+      }
+    }
+    const visited = new Set<string>();
+    const stack = [...blockedBy];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      if (cur === newId) throw new MeshError(`Cyclic dependency detected involving "${newId}"`, 400);
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      for (const next of allTasks.get(cur) ?? []) stack.push(next);
+    }
   }
 
   createTask(
@@ -849,12 +1054,17 @@ export class MeshEngine extends EventEmitter {
       assignedEffort?: string | null;
       planId?: string | null;
       createdBy?: string;
+      skipDepValidation?: boolean;
+      deferEvent?: boolean;
     }
   ): Task {
     const code = roomCode.toUpperCase();
     this.getRoom(code);
     const id = this.nextTaskId(code);
     const blockedBy = [...new Set((input.blockedBy ?? []).map((b) => b.trim()).filter(Boolean))];
+    if (!input.skipDepValidation && blockedBy.length > 0) {
+      this.assertNoCyclicDependencies(code, id, blockedBy);
+    }
     const unmet = this.getUnmetDependencies(code, blockedBy);
     const status: TaskStatus = unmet.length > 0 ? 'backlog' : 'ready';
     const ts = nowIso();
@@ -884,7 +1094,9 @@ export class MeshEngine extends EventEmitter {
       );
 
     const task = this.getTask(code, id);
-    this.emitWs(code, 'task.created', task);
+    if (!input.deferEvent) {
+      this.emitWs(code, 'task.created', task);
+    }
     return task;
   }
 
@@ -902,7 +1114,13 @@ export class MeshEngine extends EventEmitter {
   listTasks(roomCode: string): Task[] {
     const code = roomCode.toUpperCase();
     const rows = this.db
-      .prepare('SELECT * FROM tasks WHERE room_code = ? ORDER BY created_at ASC, id ASC')
+      .prepare(
+        `SELECT * FROM tasks WHERE room_code = ?
+         ORDER BY CASE WHEN id GLOB 'T[0-9]*' AND id NOT GLOB 'T*[!0-9]*' THEN 0 ELSE 1 END,
+                  CAST(SUBSTR(id, 2) AS INTEGER) ASC,
+                  created_at ASC,
+                  id ASC`
+      )
       .all(code);
     return rows.map(mapTaskRow);
   }
@@ -1073,8 +1291,12 @@ export class MeshEngine extends EventEmitter {
     return ordered;
   }
 
-  markTaskMerged(roomCode: string, taskId: string): Task {
+  markTaskMerged(roomCode: string, taskId: string, isOperator = true): Task {
     const code = roomCode.toUpperCase();
+    const room = this.getRoom(code);
+    if (room.humanGates.beforeMerge && !isOperator) {
+      throw new MeshError('Forbidden: operator token required by humanGates.beforeMerge', 403);
+    }
     const task = this.getTask(code, taskId);
     if (task.status !== 'done') {
       throw new MeshError(`Task "${taskId}" must be approved (done) before marking merged`, 409);
@@ -1167,20 +1389,33 @@ export class MeshEngine extends EventEmitter {
 
   proposePlan(roomCode: string, planId: string, slices: PlanSlice[], authorId = 'squad'): Plan {
     const code = roomCode.toUpperCase();
-    this.getPlan(code, planId);
+    const existing = this.getPlan(code, planId);
+    if (existing.status === 'approved' || existing.status === 'executing' || existing.status === 'completed') {
+      throw new MeshError(`Cannot overwrite plan "${planId}" once it is ${existing.status}`, 409);
+    }
+    const normalizedSlices = slices.map((s) => ({
+      ...s,
+      expectedFiles: (s.expectedFiles ?? []).map((f) => {
+        try {
+          return normalizeRepoPath(f);
+        } catch (err) {
+          throw new MeshError(err instanceof Error ? err.message : `Invalid expected file path: ${f}`, 400);
+        }
+      }),
+    }));
     const ts = nowIso();
     this.db
       .prepare(
         "UPDATE plans SET slices_json = ?, status = 'proposed', sign_offs_json = '{}', updated_at = ? WHERE room_code = ? AND id = ?"
       )
-      .run(JSON.stringify(slices), ts, code, planId);
+      .run(JSON.stringify(normalizedSlices), ts, code, planId);
 
     const updated = this.getPlan(code, planId);
     this.emitWs(code, 'plan.updated', updated);
     this.sendMessage(code, {
       senderId: authorId,
       msgType: 'status',
-      body: `Proposed plan ${planId} (${updated.title}) with ${slices.length} slices ready for review and assignment.`,
+      body: `Proposed plan ${planId} (${updated.title}) with ${normalizedSlices.length} slices ready for review and assignment.`,
       artifactIds: [],
     });
     return updated;
@@ -1194,10 +1429,23 @@ export class MeshEngine extends EventEmitter {
   ): Plan {
     const code = roomCode.toUpperCase();
     const plan = this.getPlan(code, planId);
+    if (plan.status === 'approved' || plan.status === 'executing' || plan.status === 'completed') {
+      throw new MeshError(`Cannot edit slices on plan "${planId}" once it is ${plan.status}`, 409);
+    }
     const idx = plan.slices.findIndex((s) => s.id === sliceId);
     if (idx < 0) throw new MeshError(`Slice "${sliceId}" not found in plan "${planId}"`, 404);
+    const cleanPatch = { ...patch };
+    if (cleanPatch.expectedFiles !== undefined) {
+      cleanPatch.expectedFiles = cleanPatch.expectedFiles.map((f) => {
+        try {
+          return normalizeRepoPath(f);
+        } catch (err) {
+          throw new MeshError(err instanceof Error ? err.message : `Invalid expected file path: ${f}`, 400);
+        }
+      });
+    }
     const nextSlices = [...plan.slices];
-    nextSlices[idx] = { ...nextSlices[idx], ...patch };
+    nextSlices[idx] = { ...nextSlices[idx], ...cleanPatch };
     this.db
       .prepare('UPDATE plans SET slices_json = ?, updated_at = ? WHERE room_code = ? AND id = ?')
       .run(JSON.stringify(nextSlices), nowIso(), code, planId);
@@ -1209,6 +1457,9 @@ export class MeshEngine extends EventEmitter {
   revisePlan(roomCode: string, planId: string, note: string, authorName = 'Operator'): Plan {
     const code = roomCode.toUpperCase();
     const plan = this.getPlan(code, planId);
+    if (plan.status === 'approved' || plan.status === 'executing' || plan.status === 'completed') {
+      throw new MeshError(`Cannot revise plan "${planId}" once it is ${plan.status}`, 409);
+    }
     const notes = [...plan.revisionNotes, { author: authorName, note: note.trim(), at: nowIso() }];
     this.db
       .prepare(
@@ -1232,6 +1483,9 @@ export class MeshEngine extends EventEmitter {
   signOffPlan(roomCode: string, planId: string, agentId: string, approved: boolean): Plan {
     const code = roomCode.toUpperCase();
     const plan = this.getPlan(code, planId);
+    if (agentId !== 'human-operator' && !this.getAgent(code, agentId)) {
+      throw new MeshError(`Agent "${agentId}" is not a member of room "${code}"`, 404);
+    }
     const signOffs = { ...plan.signOffs, [agentId]: approved };
     this.db
       .prepare('UPDATE plans SET sign_offs_json = ?, updated_at = ? WHERE room_code = ? AND id = ?')
@@ -1248,6 +1502,9 @@ export class MeshEngine extends EventEmitter {
   ): { plan: Plan; tasks: Task[] } {
     const code = roomCode.toUpperCase();
     const plan = this.getPlan(code, planId);
+    if (plan.status === 'approved' || plan.status === 'executing' || plan.status === 'completed') {
+      return { plan, tasks: this.listTasks(code).filter((t) => t.planId === plan.id) };
+    }
     if (plan.slices.length === 0) {
       throw new MeshError('Cannot approve an empty plan with zero slices', 400);
     }
@@ -1256,32 +1513,64 @@ export class MeshEngine extends EventEmitter {
     const createdTasks: Task[] = [];
     const updatedSlices: PlanSlice[] = [];
 
-    for (const slice of plan.slices) {
-      const mappedDeps = slice.blockedBy
-        .map((dep) => sliceToTaskId.get(dep) ?? dep)
-        .filter((d) => /^T\d+$/i.test(d));
-      const assigneeAgent = slice.assignee ? this.getAgent(code, slice.assignee) : null;
-      const task = this.createTask(code, {
-        title: slice.title,
-        description: slice.description,
-        blockedBy: mappedDeps,
-        expectedFiles: slice.expectedFiles,
-        assignee: slice.assignee ?? null,
-        assignedModel: slice.model ?? assigneeAgent?.model ?? null,
-        assignedEffort: slice.effort ?? assigneeAgent?.effort ?? null,
-        planId: plan.id,
-        createdBy: opts.authorName ?? 'operator',
-      });
-      sliceToTaskId.set(slice.id, task.id);
-      createdTasks.push(task);
-      updatedSlices.push({ ...slice, taskId: task.id });
+    this.db.exec('BEGIN');
+    try {
+      // Pass 1: create all tasks without dependencies and defer WS events until COMMIT.
+      for (const slice of plan.slices) {
+        const assigneeAgent = slice.assignee ? this.getAgent(code, slice.assignee) : null;
+        const task = this.createTask(code, {
+          title: slice.title,
+          description: slice.description,
+          blockedBy: [],
+          expectedFiles: slice.expectedFiles,
+          assignee: slice.assignee ?? null,
+          assignedModel: slice.model ?? assigneeAgent?.model ?? null,
+          assignedEffort: slice.effort ?? assigneeAgent?.effort ?? null,
+          planId: plan.id,
+          createdBy: opts.authorName ?? 'operator',
+          skipDepValidation: true,
+          deferEvent: true,
+        });
+        sliceToTaskId.set(slice.id, task.id);
+        createdTasks.push(task);
+        updatedSlices.push({ ...slice, taskId: task.id });
+      }
+
+      // Pass 2: validate dependencies (existence + cycles) before updating tasks.
+      for (let i = 0; i < plan.slices.length; i++) {
+        const slice = plan.slices[i];
+        const taskId = createdTasks[i].id;
+        const mappedDeps = [...new Set(
+          slice.blockedBy
+            .map((raw) => raw.trim())
+            .filter(Boolean)
+            .map((dep) => sliceToTaskId.get(dep) ?? (/^T\d+$/i.test(dep) ? dep.toUpperCase() : dep))
+        )];
+        if (mappedDeps.length > 0) {
+          this.assertNoCyclicDependencies(code, taskId, mappedDeps);
+          const unmet = this.getUnmetDependencies(code, mappedDeps);
+          const status: TaskStatus = unmet.length > 0 ? 'backlog' : 'ready';
+          this.db
+            .prepare('UPDATE tasks SET blocked_by_json = ?, status = ?, updated_at = ? WHERE room_code = ? AND id = ?')
+            .run(JSON.stringify(mappedDeps), status, nowIso(), code, taskId);
+          createdTasks[i] = this.getTask(code, taskId);
+        }
+      }
+
+      this.db
+        .prepare(
+          "UPDATE plans SET status = 'approved', slices_json = ?, updated_at = ? WHERE room_code = ? AND id = ?"
+        )
+        .run(JSON.stringify(updatedSlices), nowIso(), code, planId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
     }
 
-    this.db
-      .prepare(
-        "UPDATE plans SET status = 'approved', slices_json = ?, updated_at = ? WHERE room_code = ? AND id = ?"
-      )
-      .run(JSON.stringify(updatedSlices), nowIso(), code, planId);
+    for (const task of createdTasks) {
+      this.emitWs(code, 'task.created', task);
+    }
 
     const updatedPlan = this.getPlan(code, planId);
     this.addDecision(code, {
@@ -1310,27 +1599,42 @@ export class MeshEngine extends EventEmitter {
   executePlan(
     roomCode: string,
     planId: string,
-    opts: { targetAgentId?: string | null; model?: string | null; effort?: string | null } = {}
+    opts: { targetAgentId?: string | null; model?: string | null; effort?: string | null } = {},
+    isOperator = true
   ): { plan: Plan; dispatchedTo: string[] } {
     const code = roomCode.toUpperCase();
     const room = this.getRoom(code);
     if (room.emergencyStopped) {
       throw new MeshError('Emergency STOP ALL is active — resume the room before executing.', 409);
     }
+    if (room.humanGates.beforeExecute && !isOperator) {
+      throw new MeshError('Forbidden: operator token required by humanGates.beforeExecute', 403);
+    }
     const plan = this.getPlan(code, planId);
     if (plan.status === 'planning' || plan.status === 'proposed') {
       throw new MeshError('Approve the plan before executing slices.', 409);
     }
 
-    this.db
-      .prepare("UPDATE plans SET status = 'executing', updated_at = ? WHERE room_code = ? AND id = ?")
-      .run(nowIso(), code, planId);
-    const updatedPlan = this.getPlan(code, planId);
+    if (opts.targetAgentId && !this.getAgent(code, opts.targetAgentId)) {
+      throw new MeshError(`Agent "${opts.targetAgentId}" not found in room "${code}"`, 404);
+    }
+    if (opts.model && !isSafeCliToken(opts.model)) {
+      throw new MeshError('Invalid model identifier', 400);
+    }
+    if (opts.effort && !isSafeCliToken(opts.effort)) {
+      throw new MeshError('Invalid effort identifier', 400);
+    }
 
     const tasks = this.listTasks(code).filter((t) => t.planId === planId);
     const targets = opts.targetAgentId
       ? [opts.targetAgentId]
       : [...new Set(tasks.map((t) => t.assignee).filter((x): x is string => Boolean(x)))];
+
+    this.db
+      .prepare("UPDATE plans SET status = 'executing', updated_at = ? WHERE room_code = ? AND id = ?")
+      .run(nowIso(), code, planId);
+    const updatedPlan = this.getPlan(code, planId);
+    const dispatchedTo: string[] = [];
 
     for (const agentId of targets) {
       const myTasks = tasks.filter((t) => t.assignee === agentId && t.status !== 'done');
@@ -1353,10 +1657,11 @@ export class MeshEngine extends EventEmitter {
         },
         agentId
       );
+      dispatchedTo.push(agentId);
     }
 
     this.emitWs(code, 'plan.updated', updatedPlan);
-    return { plan: updatedPlan, dispatchedTo: targets };
+    return { plan: updatedPlan, dispatchedTo };
   }
 
   // --- Decision Log & Eco Mode Context ---
@@ -1402,9 +1707,11 @@ export class MeshEngine extends EventEmitter {
   // --- File Locks (Glob Overlap + TTL) ---
 
   private pruneExpiredLocks(roomCode: string): number {
-    return this.db
-      .prepare('DELETE FROM file_locks WHERE room_code = ? AND expires_at <= ?')
-      .run(roomCode.toUpperCase(), nowIso()).changes;
+    return Number(
+      this.db
+        .prepare('DELETE FROM file_locks WHERE room_code = ? AND expires_at <= ?')
+        .run(roomCode.toUpperCase(), nowIso()).changes
+    );
   }
 
   listLocks(roomCode: string): FileLock[] {
@@ -1443,7 +1750,9 @@ export class MeshEngine extends EventEmitter {
       throw new MeshError(`File lock conflict with: ${desc}`, 409);
     }
 
-    const own = existingLocks.find((l) => l.agentId === input.agentId && l.pattern === pattern);
+    const own = existingLocks.find(
+      (l) => l.agentId === input.agentId && l.pattern.toLowerCase() === pattern.toLowerCase()
+    );
     const now = Date.now();
     const createdAt = new Date(now).toISOString();
     const expiresAt = new Date(now + ttlMinutes * 60_000).toISOString();
@@ -1540,6 +1849,12 @@ export class MeshEngine extends EventEmitter {
     if (byteLen > MAX_ARTIFACT_BYTES) {
       throw new MeshError(`Artifact exceeds maximum size of ${MAX_ARTIFACT_BYTES} bytes`, 413);
     }
+    const roomBytesRow = this.db
+      .prepare('SELECT COALESCE(SUM(length(CAST(content AS BLOB))), 0) as total FROM artifacts WHERE room_code = ?')
+      .get(code);
+    if (Number(roomBytesRow?.total ?? 0) + byteLen > 25 * 1024 * 1024) {
+      throw new MeshError('Room artifact storage quota (25 MiB) exceeded', 413);
+    }
     const id = `art_${crypto.randomBytes(6).toString('hex')}`;
     this.db
       .prepare(
@@ -1572,7 +1887,7 @@ export class MeshEngine extends EventEmitter {
   listArtifacts(roomCode: string): ArtifactSummary[] {
     const rows = this.db
       .prepare(
-        'SELECT id, room_code, created_by, title, mime_type, length(content) as size_bytes, created_at FROM artifacts WHERE room_code = ? ORDER BY created_at DESC'
+        'SELECT id, room_code, created_by, title, mime_type, length(CAST(content AS BLOB)) as size_bytes, created_at FROM artifacts WHERE room_code = ? ORDER BY created_at DESC'
       )
       .all(roomCode.toUpperCase());
     return rows.map((r) => ({

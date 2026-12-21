@@ -38,11 +38,12 @@ function isTailscaleIp(ip: string): boolean {
 function safeExecFile(
   file: string,
   args: string[],
-  timeoutMs: number
+  timeoutMs: number,
+  cwd?: string
 ): Promise<{ ok: boolean; output: string }> {
   return new Promise((resolve) => {
     try {
-      execFile(file, args, { timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
+      execFile(file, args, { timeout: timeoutMs, windowsHide: true, cwd }, (err, stdout, stderr) => {
         if (err) {
           resolve({ ok: false, output: '' });
           return;
@@ -66,7 +67,7 @@ async function checkTool(cmd: string, args: string[] = ['--version']): Promise<T
   }
 
   if (process.platform === 'win32') {
-    const found = await safeExecFile('where.exe', [cmd], 2500);
+    const found = await safeExecFile('where.exe', [cmd], 2500, process.env.SystemRoot || undefined);
     if (!found.ok) {
       return { installed: false, version: '' };
     }
@@ -148,6 +149,7 @@ export interface SetupClaudeOptions {
   hubUrl: string;
   roomCode: string;
   token: string;
+  agentToken?: string;
   agentId: string;
   owner: string;
   bridgesDir: string;
@@ -163,6 +165,7 @@ export function setupClaudeProject(opts: SetupClaudeOptions): SetupActionResult[
   const hubUrl = opts.hubUrl.trim().replace(/\/+$/, '');
   const roomCode = opts.roomCode.trim().toUpperCase();
   const token = opts.token.trim();
+  const agentToken = opts.agentToken?.trim() || '';
   const results: SetupActionResult[] = [];
 
   // 1. Merge <projectDir>/.mcp.json (preserving any existing servers)
@@ -179,7 +182,7 @@ export function setupClaudeProject(opts: SetupClaudeOptions): SetupActionResult[
     type: 'http',
     url: `${hubUrl}/mcp`,
     headers: {
-      Authorization: `Bearer ${token}`,
+      Authorization: `Bearer ${agentToken || token}`,
       'x-meshdev-room': roomCode,
     },
   };
@@ -195,6 +198,7 @@ export function setupClaudeProject(opts: SetupClaudeOptions): SetupActionResult[
         MESHDEV_HUB_URL: hubUrl,
         MESHDEV_ROOM: roomCode,
         MESHDEV_TOKEN: token,
+        ...(agentToken ? { MESHDEV_AGENT_TOKEN: agentToken } : {}),
         MESHDEV_AGENT_ID: opts.agentId,
         MESHDEV_AGENT_NAME: 'Claude Code',
         MESHDEV_OWNER: opts.owner,
@@ -258,7 +262,7 @@ export function setupClaudeProject(opts: SetupClaudeOptions): SetupActionResult[
         hooks: [
           {
             type: 'command',
-            command: `node "${hookScript}"`,
+            command: `node "${hookScript.replace(/(["\\$`])/g, '\\$1')}"`,
           },
         ],
       });
@@ -286,6 +290,7 @@ export interface SetupAgyOptions {
   hubUrl: string;
   roomCode: string;
   token: string;
+  agentToken?: string;
   agentId: string;
   owner: string;
   bridgesDir: string;
@@ -302,6 +307,7 @@ export function setupAntigravityPlugin(opts: SetupAgyOptions): SetupActionResult
   const hubUrl = opts.hubUrl.trim().replace(/\/+$/, '');
   const roomCode = opts.roomCode.trim().toUpperCase();
   const token = opts.token.trim();
+  const agentToken = opts.agentToken?.trim() || '';
 
   const existed = fs.existsSync(targetDir);
   const copyRecursive = (src: string, dest: string) => {
@@ -324,6 +330,7 @@ export function setupAntigravityPlugin(opts: SetupAgyOptions): SetupActionResult
                     MESHDEV_HUB_URL: hubUrl,
                     MESHDEV_ROOM: roomCode,
                     MESHDEV_TOKEN: token,
+                    ...(agentToken ? { MESHDEV_AGENT_TOKEN: agentToken } : {}),
                     MESHDEV_AGENT_ID: opts.agentId,
                     MESHDEV_AGENT_NAME: 'Antigravity',
                     MESHDEV_OWNER: opts.owner,
@@ -366,7 +373,8 @@ export function installGitGuard(projectDir: string, bridgesDir: string): SetupAc
   const guardScript = path.join(bridgesDir, 'git-pre-commit-guard.mjs').replace(/\\/g, '/');
   const hookPath = path.join(hooksDir, 'pre-commit');
   const marker = '# meshdev-pre-commit-guard';
-  const snippet = `\n${marker}\nnode "${guardScript}" || exit $?\n`;
+  const escapedGuard = guardScript.replace(/(["\\$`])/g, '\\$1');
+  const snippet = `\n${marker}\nnode "${escapedGuard}" || exit $?\n`;
 
   if (fs.existsSync(hookPath)) {
     const existing = fs.readFileSync(hookPath, 'utf8');
@@ -394,6 +402,12 @@ export function startCloudflareTunnel(
 ): TunnelHandle {
   let publicUrl: string | null = null;
   let stopped = false;
+  let exited = false;
+  const emitExit = (code: number | null) => {
+    if (stopped || exited) return;
+    exited = true;
+    onExit(code);
+  };
 
   const proc: ChildProcess = spawn('cloudflared', ['tunnel', '--url', `http://127.0.0.1:${port}`], {
     shell: false,
@@ -418,10 +432,10 @@ export function startCloudflareTunnel(
   proc.stderr?.on('data', handleChunk);
   proc.on('error', (err) => {
     onLog(`cloudflared error: ${err.message}`);
-    if (!stopped) onExit(1);
+    emitExit(1);
   });
   proc.on('close', (code) => {
-    if (!stopped) onExit(code);
+    emitExit(code);
   });
 
   return {

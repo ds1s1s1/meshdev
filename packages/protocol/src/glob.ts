@@ -7,9 +7,20 @@ export function normalizeRepoPath(input: string): string {
   if (typeof input !== 'string') {
     throw new Error('Path must be a string');
   }
-  let p = input.trim().replace(/\\/g, '/');
-  // Strip Windows drive letter prefix if accidentally passed? Only relative repo paths are expected,
-  // but collapse duplicate slashes and strip leading `./` or `/`
+  if (input.includes('\0')) {
+    throw new Error('Path cannot contain null bytes');
+  }
+  if (input.length > 256) {
+    throw new Error('Path exceeds maximum length (256)');
+  }
+  const trimmed = input.trim();
+  if (/^[A-Za-z]:/.test(trimmed)) {
+    throw new Error(`Absolute Windows drive path is not allowed: "${input}"`);
+  }
+  if (/^(?:\\\\|\/\/|\/\\|\\\/)/.test(trimmed)) {
+    throw new Error(`UNC or device path is not allowed: "${input}"`);
+  }
+  let p = trimmed.replace(/\\/g, '/');
   p = p.replace(/\/+/g, '/');
   while (p.startsWith('./')) {
     p = p.slice(2);
@@ -39,18 +50,116 @@ function escapeRegexChar(ch: string): string {
   return /[.+^${}()|[\]\\]/.test(ch) ? '\\' + ch : ch;
 }
 
-export function globToRegex(rawPattern: string): RegExp {
-  const pattern = normalizeRepoPath(rawPattern);
-  let regex = '^';
+type GlobToken =
+  | { kind: 'lit'; ch: string }
+  | { kind: 'qmark' }
+  | { kind: 'star' }
+  | { kind: 'globstar' }
+  | { kind: 'globstar_slash' };
+
+function tokenizeGlob(pattern: string): GlobToken[] {
+  const tokens: GlobToken[] = [];
   let i = 0;
   while (i < pattern.length) {
     const ch = pattern[i];
     if (ch === '*') {
       if (pattern[i + 1] === '*') {
+        while (pattern[i + 1] === '*') i++;
+        if (pattern[i + 1] === '/') {
+          tokens.push({ kind: 'globstar_slash' });
+          i += 2;
+          continue;
+        }
+        tokens.push({ kind: 'globstar' });
+        i++;
+        continue;
+      }
+      tokens.push({ kind: 'star' });
+      i++;
+      continue;
+    }
+    if (ch === '?') {
+      tokens.push({ kind: 'qmark' });
+      i++;
+      continue;
+    }
+    tokens.push({ kind: 'lit', ch });
+    i++;
+  }
+  return tokens;
+}
+
+/**
+ * Linear-time O(m*n) DP glob matcher with zero regex backtracking (immune to ReDoS).
+ */
+function matchGlobLinear(rawPattern: string, rawTarget: string, caseInsensitive = true): boolean {
+  const pattern = caseInsensitive ? rawPattern.toLowerCase() : rawPattern;
+  const target = caseInsensitive ? rawTarget.toLowerCase() : rawTarget;
+  const tokens = tokenizeGlob(pattern);
+  const n = target.length;
+  let prev = new Uint8Array(n + 1);
+  let curr = new Uint8Array(n + 1);
+  prev[0] = 1;
+
+  for (const tok of tokens) {
+    curr.fill(0);
+    if (tok.kind === 'globstar') {
+      let seen = false;
+      for (let j = 0; j <= n; j++) {
+        if (prev[j]) seen = true;
+        curr[j] = seen ? 1 : 0;
+      }
+    } else if (tok.kind === 'globstar_slash') {
+      let seen = false;
+      for (let j = 0; j <= n; j++) {
+        curr[j] = prev[j] || (seen && j > 0 && target[j - 1] === '/') ? 1 : 0;
+        if (prev[j]) seen = true;
+      }
+    } else if (tok.kind === 'star') {
+      curr[0] = prev[0];
+      for (let j = 1; j <= n; j++) {
+        curr[j] = prev[j] || (curr[j - 1] && target[j - 1] !== '/') ? 1 : 0;
+      }
+    } else if (tok.kind === 'qmark') {
+      for (let j = 1; j <= n; j++) {
+        curr[j] = prev[j - 1] && target[j - 1] !== '/' ? 1 : 0;
+      }
+    } else {
+      for (let j = 1; j <= n; j++) {
+        curr[j] = prev[j - 1] && target[j - 1] === tok.ch ? 1 : 0;
+      }
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[n] === 1;
+}
+
+export function globToRegex(rawPattern: string, caseInsensitive = true): RegExp {
+  const pattern = normalizeRepoPath(rawPattern);
+  let starGroupsInSeg = 0;
+  let regex = '^';
+  let i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i];
+    if (ch === '/') {
+      starGroupsInSeg = 0;
+      regex += '/';
+      i++;
+      continue;
+    }
+    if (ch === '*') {
+      starGroupsInSeg++;
+      if (starGroupsInSeg > 3) {
+        throw new Error(`Glob pattern has too many wildcards in one segment: "${rawPattern}"`);
+      }
+      if (pattern[i + 1] === '*') {
         // Consume any extra consecutive stars
         while (pattern[i + 1] === '*') i++;
         if (pattern[i + 1] === '/') {
           // `**/` matches zero or more directory prefixes
+          starGroupsInSeg = 0;
           regex += '(?:.*/)?';
           i += 2;
           continue;
@@ -74,18 +183,20 @@ export function globToRegex(rawPattern: string): RegExp {
     i++;
   }
   regex += '$';
-  return new RegExp(regex);
+  return new RegExp(regex, caseInsensitive ? 'i' : '');
 }
 
-export function matchesGlob(rawPattern: string, rawPath: string): boolean {
+export function matchesGlob(rawPattern: string, rawPath: string, caseInsensitive = true): boolean {
   const pattern = normalizeRepoPath(rawPattern);
   const target = normalizeRepoPath(rawPath);
-  if (globToRegex(pattern).test(target)) {
+  if (matchGlobLinear(pattern, target, caseInsensitive)) {
     return true;
   }
   // If pattern is a plain directory path (no glob chars), match descendants too
-  if (!isGlobPattern(pattern) && target.startsWith(pattern + '/')) {
-    return true;
+  if (!isGlobPattern(pattern)) {
+    const pCmp = caseInsensitive ? pattern.toLowerCase() : pattern;
+    const tCmp = caseInsensitive ? target.toLowerCase() : target;
+    if (tCmp.startsWith(pCmp + '/')) return true;
   }
   return false;
 }
@@ -107,14 +218,16 @@ function staticPrefixSegments(normalized: string): string[] {
  * Tokenize a single glob segment into a small match test against another segment.
  * Used conservatively for glob-vs-glob overlap checks.
  */
-function segmentsMayOverlap(a: string, b: string): boolean {
+function segmentsMayOverlap(a: string, b: string, caseInsensitive = true): boolean {
   if (a === b) return true;
-  if (!isGlobPattern(a) && !isGlobPattern(b)) return a === b;
+  if (!isGlobPattern(a) && !isGlobPattern(b)) {
+    return caseInsensitive ? a.toLowerCase() === b.toLowerCase() : a === b;
+  }
   if (isGlobPattern(a) && !isGlobPattern(b)) {
-    return globToRegex(a).test(b);
+    return matchGlobLinear(a, b, caseInsensitive);
   }
   if (!isGlobPattern(a) && isGlobPattern(b)) {
-    return globToRegex(b).test(a);
+    return matchGlobLinear(b, a, caseInsensitive);
   }
   // Both have wildcards: check literal prefix and suffix compatibility
   const aFirstWild = a.search(/[*?]/);
@@ -140,14 +253,16 @@ function segmentsMayOverlap(a: string, b: string): boolean {
  * Conservative overlap check between two repo path/glob patterns.
  * Returns true if there could exist a file matched by both `patternA` and `patternB`.
  */
-export function pathsOverlap(rawA: string, rawB: string): boolean {
-  const a = normalizeRepoPath(rawA);
-  const b = normalizeRepoPath(rawB);
+export function pathsOverlap(rawA: string, rawB: string, caseInsensitive = true): boolean {
+  const normA = normalizeRepoPath(rawA);
+  const normB = normalizeRepoPath(rawB);
+  const a = caseInsensitive ? normA.toLowerCase() : normA;
+  const b = caseInsensitive ? normB.toLowerCase() : normB;
 
   if (a === b) return true;
 
   // Direct match either way (handles exact file vs glob and dir prefix vs child)
-  if (matchesGlob(a, b) || matchesGlob(b, a)) {
+  if (matchesGlob(a, b, caseInsensitive) || matchesGlob(b, a, caseInsensitive)) {
     return true;
   }
 
@@ -166,27 +281,27 @@ export function pathsOverlap(rawA: string, rawB: string): boolean {
     }
   }
 
-  // If either contains `**` and static prefixes are compatible, treat as overlapping
-  // when neither has a contradictory trailing literal segment.
+  // If either contains `**` (even inside a segment like `a**`) and static prefixes are compatible,
+  // treat as overlapping when leading/trailing literal segments don't contradict.
   const segsA = a.split('/');
   const segsB = b.split('/');
-  const hasDoubleStarA = segsA.includes('**');
-  const hasDoubleStarB = segsB.includes('**');
+  const idxDoubleA = segsA.findIndex((s) => s.includes('**'));
+  const idxDoubleB = segsB.findIndex((s) => s.includes('**'));
+  const hasDoubleStarA = idxDoubleA >= 0;
+  const hasDoubleStarB = idxDoubleB >= 0;
 
   if (hasDoubleStarA || hasDoubleStarB) {
-    // Check leading literal segments before any `**`
-    const leadA = segsA.slice(0, hasDoubleStarA ? segsA.indexOf('**') : segsA.length);
-    const leadB = segsB.slice(0, hasDoubleStarB ? segsB.indexOf('**') : segsB.length);
+    const leadA = segsA.slice(0, hasDoubleStarA ? idxDoubleA : segsA.length);
+    const leadB = segsB.slice(0, hasDoubleStarB ? idxDoubleB : segsB.length);
     const minLead = Math.min(leadA.length, leadB.length);
     for (let i = 0; i < minLead; i++) {
-      if (!segmentsMayOverlap(leadA[i], leadB[i])) {
+      if (!segmentsMayOverlap(leadA[i], leadB[i], caseInsensitive)) {
         return false;
       }
     }
-    // Check trailing literal segments after last `**` (if both end with a non-`**` segment)
     const lastA = segsA[segsA.length - 1];
     const lastB = segsB[segsB.length - 1];
-    if (lastA !== '**' && lastB !== '**' && !segmentsMayOverlap(lastA, lastB)) {
+    if (!lastA.includes('**') && !lastB.includes('**') && !segmentsMayOverlap(lastA, lastB, caseInsensitive)) {
       return false;
     }
     return true;
@@ -197,7 +312,7 @@ export function pathsOverlap(rawA: string, rawB: string): boolean {
     return false;
   }
   for (let i = 0; i < segsA.length; i++) {
-    if (!segmentsMayOverlap(segsA[i], segsB[i])) {
+    if (!segmentsMayOverlap(segsA[i], segsB[i], caseInsensitive)) {
       return false;
     }
   }

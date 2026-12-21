@@ -28,7 +28,27 @@ export interface UsageInsights {
   byModel: Record<string, { messages: number; tasksDone: number }>;
 }
 
-export function computeUsageInsights(snap: RoomSnapshot): UsageInsights {
+export interface MessageCountOverrides {
+  totalMessages: number;
+  bySender: Map<string, number>;
+  byModel: Record<string, number>;
+}
+
+export interface TaskAndDecisionOverrides {
+  totalTasks: number;
+  tasksDone: number;
+  tasksMerged: number;
+  totalDecisions: number;
+  doneByAssignee: Map<string, number>;
+  reviewsByReviewer: Map<string, number>;
+  doneByModel: Record<string, number>;
+}
+
+export function computeUsageInsights(
+  snap: RoomSnapshot,
+  counts?: MessageCountOverrides,
+  taskStats?: TaskAndDecisionOverrides
+): UsageInsights {
   const byMember: MemberUsageStat[] = snap.agents.map((a) => ({
     agentId: a.agentId,
     name: a.name,
@@ -38,35 +58,52 @@ export function computeUsageInsights(snap: RoomSnapshot): UsageInsights {
     effort: a.effort || 'default',
     turnsUsed: a.turnsUsed,
     turnBudget: a.turnBudget,
-    messagesSent: snap.messages.filter((m) => m.senderId === a.agentId).length,
-    tasksDone: snap.tasks.filter((t) => t.assignee === a.agentId && t.status === 'done').length,
-    reviewsDone: snap.tasks.filter((t) => t.reviewer === a.agentId).length,
+    messagesSent: counts ? (counts.bySender.get(a.agentId) ?? 0) : snap.messages.filter((m) => m.senderId === a.agentId).length,
+    tasksDone: taskStats
+      ? (taskStats.doneByAssignee.get(a.agentId) ?? 0)
+      : snap.tasks.filter((t) => t.assignee === a.agentId && t.status === 'done').length,
+    reviewsDone: taskStats
+      ? (taskStats.reviewsByReviewer.get(a.agentId) ?? 0)
+      : snap.tasks.filter((t) => t.reviewer === a.agentId).length,
     activeLocks: snap.locks.filter((l) => l.agentId === a.agentId).length,
   }));
 
   const byModel: Record<string, { messages: number; tasksDone: number }> = {};
-  for (const m of snap.messages) {
-    if (!m.model) continue;
-    const key = m.effort ? `${m.model} (${m.effort})` : m.model;
-    byModel[key] = byModel[key] ?? { messages: 0, tasksDone: 0 };
-    byModel[key].messages++;
+  if (counts) {
+    for (const [k, v] of Object.entries(counts.byModel)) {
+      byModel[k] = { messages: v, tasksDone: 0 };
+    }
+  } else {
+    for (const m of snap.messages) {
+      if (!m.model) continue;
+      const key = m.effort ? `${m.model} (${m.effort})` : m.model;
+      byModel[key] = byModel[key] ?? { messages: 0, tasksDone: 0 };
+      byModel[key].messages++;
+    }
   }
-  for (const t of snap.tasks) {
-    if (t.status !== 'done' || !t.assignedModel) continue;
-    const key = t.assignedEffort ? `${t.assignedModel} (${t.assignedEffort})` : t.assignedModel;
-    byModel[key] = byModel[key] ?? { messages: 0, tasksDone: 0 };
-    byModel[key].tasksDone++;
+  if (taskStats) {
+    for (const [k, v] of Object.entries(taskStats.doneByModel)) {
+      byModel[k] = byModel[k] ?? { messages: 0, tasksDone: 0 };
+      byModel[k].tasksDone += v;
+    }
+  } else {
+    for (const t of snap.tasks) {
+      if (t.status !== 'done' || !t.assignedModel) continue;
+      const key = t.assignedEffort ? `${t.assignedModel} (${t.assignedEffort})` : t.assignedModel;
+      byModel[key] = byModel[key] ?? { messages: 0, tasksDone: 0 };
+      byModel[key].tasksDone++;
+    }
   }
 
   return {
     roomCode: snap.room.code,
     totalTurns: snap.room.turnsUsed,
     turnBudget: snap.room.turnBudget,
-    totalMessages: snap.messages.length,
-    totalTasks: snap.tasks.length,
-    tasksDone: snap.tasks.filter((t) => t.status === 'done').length,
-    tasksMerged: snap.tasks.filter((t) => Boolean(t.mergedAt)).length,
-    totalDecisions: snap.decisions.length,
+    totalMessages: counts ? counts.totalMessages : snap.messages.length,
+    totalTasks: taskStats ? taskStats.totalTasks : snap.tasks.length,
+    tasksDone: taskStats ? taskStats.tasksDone : snap.tasks.filter((t) => t.status === 'done').length,
+    tasksMerged: taskStats ? taskStats.tasksMerged : snap.tasks.filter((t) => Boolean(t.mergedAt)).length,
+    totalDecisions: taskStats ? taskStats.totalDecisions : snap.decisions.length,
     byMember,
     byModel,
   };

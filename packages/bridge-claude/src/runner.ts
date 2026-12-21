@@ -1,6 +1,6 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import WebSocket from 'ws';
-import { formatPeerEnvelope, type Message, type WsEvent } from '@meshdev/protocol';
+import { formatPeerEnvelope, isSafeCliToken, type Message, type WsEvent } from '@meshdev/protocol';
 
 const HUB_URL = (process.env.MESHDEV_HUB_URL || 'http://127.0.0.1:3847').replace(/\/+$/, '');
 const ROOM_CODE = (process.env.MESHDEV_ROOM || '').trim().toUpperCase();
@@ -18,26 +18,45 @@ if (!ROOM_CODE || !ROOM_TOKEN) {
 
 const queue: string[] = [];
 let running = false;
+let activeChild: ChildProcess | null = null;
+
+function killTree(child: ChildProcess | null) {
+  if (!child?.pid) return;
+  try {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true });
+    } else {
+      child.kill('SIGTERM');
+    }
+  } catch {
+    // ignore
+  }
+}
 
 function runClaudePrompt(envelope: string): Promise<void> {
   return new Promise((resolve) => {
     const args = ['-p', envelope];
-    if (SESSION_ID) args.push('--resume', SESSION_ID);
-    if (DEFAULT_MODEL) args.push('--model', DEFAULT_MODEL);
-    if (DEFAULT_EFFORT) args.push('--effort', DEFAULT_EFFORT);
+    if (SESSION_ID && isSafeCliToken(SESSION_ID)) args.push('--resume', SESSION_ID);
+    if (DEFAULT_MODEL && isSafeCliToken(DEFAULT_MODEL)) args.push('--model', DEFAULT_MODEL);
+    if (DEFAULT_EFFORT && isSafeCliToken(DEFAULT_EFFORT)) args.push('--effort', DEFAULT_EFFORT);
     const child = spawn(CLAUDE_BIN, args, {
       stdio: 'inherit',
       shell: false,
       env: {
         ...process.env,
-        ...(DEFAULT_EFFORT ? { CLAUDE_CODE_EFFORT_LEVEL: DEFAULT_EFFORT } : {}),
+        ...(DEFAULT_EFFORT && isSafeCliToken(DEFAULT_EFFORT) ? { CLAUDE_CODE_EFFORT_LEVEL: DEFAULT_EFFORT } : {}),
       },
     });
+    activeChild = child;
     child.on('error', (err) => {
       console.error('[meshdev-claude-runner] spawn error:', err.message);
+      activeChild = null;
       resolve();
     });
-    child.on('close', () => resolve());
+    child.on('close', () => {
+      activeChild = null;
+      resolve();
+    });
   });
 }
 
@@ -53,11 +72,11 @@ async function drainQueue() {
 
 function connect() {
   const wsBase = HUB_URL.replace(/^http/i, 'ws');
-  const url = `${wsBase}/ws?room=${encodeURIComponent(ROOM_CODE)}&token=${encodeURIComponent(ROOM_TOKEN)}&agentId=${encodeURIComponent(AGENT_ID)}`;
-  const ws = new WebSocket(url);
+  const url = `${wsBase}/ws?room=${encodeURIComponent(ROOM_CODE)}&agentId=${encodeURIComponent(AGENT_ID)}`;
+  const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${ROOM_TOKEN}` } });
 
   ws.on('open', () => {
-    console.log(`[meshdev-claude-runner] Connected to ${ROOM_CODE} as ${AGENT_ID} (fallback CLI mode)`);
+    process.stdout.write(`[meshdev-claude-runner] Connected to ${ROOM_CODE} as ${AGENT_ID} (fallback CLI mode)\n`);
   });
 
   ws.on('message', (raw) => {
@@ -65,6 +84,13 @@ function connect() {
     try {
       ev = JSON.parse(String(raw)) as WsEvent;
     } catch {
+      return;
+    }
+    if (ev.type === 'room.emergency_stop') {
+      queue.length = 0;
+      killTree(activeChild);
+      activeChild = null;
+      console.warn('[meshdev-claude-runner] Emergency STOP ALL received — halted.');
       return;
     }
     if (ev.type === 'peer.wake' || ev.type === 'human.directive') {
@@ -80,12 +106,13 @@ function connect() {
         body: msg.body,
       });
       queue.push(envelope);
+      if (queue.length > 20) queue.shift();
       void drainQueue();
     }
   });
 
   ws.on('close', () => {
-    console.log('[meshdev-claude-runner] Disconnected; reconnecting in 3s...');
+    process.stdout.write('[meshdev-claude-runner] Disconnected; reconnecting in 3s...\n');
     setTimeout(connect, 3000);
   });
 

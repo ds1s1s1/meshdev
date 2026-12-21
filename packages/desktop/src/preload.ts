@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('meshdev', {
     hubUrl: string;
     roomCode: string;
     token: string;
+    agentToken?: string;
     agentId?: string;
     owner?: string;
     installGitHook?: boolean;
@@ -58,6 +59,7 @@ contextBridge.exposeInMainWorld('meshdev', {
     hubUrl: string;
     roomCode: string;
     token: string;
+    agentToken?: string;
     agentId?: string;
     owner?: string;
   }) => ipcRenderer.invoke('setup:antigravity', opts),

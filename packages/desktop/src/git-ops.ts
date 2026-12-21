@@ -109,6 +109,20 @@ export async function createTaskBranch(
   return { ok: true, branch };
 }
 
+const SENSITIVE_EXACT = new Set([
+  '.mcp.json',
+  '.claude/settings.local.json',
+]);
+
+function isSensitiveRepoPath(relPath: string): boolean {
+  const norm = relPath.replace(/\\/g, '/').toLowerCase();
+  if (SENSITIVE_EXACT.has(norm)) return true;
+  const base = path.posix.basename(norm);
+  if (base === '.env' || base.startsWith('.env.')) return true;
+  if (base.endsWith('.pem') || base.endsWith('.key')) return true;
+  return base === 'id_rsa' || base === 'id_ed25519' || base === 'credentials.json';
+}
+
 export async function commitAndPush(
   projectDir: string,
   message: string
@@ -116,7 +130,17 @@ export async function commitAndPush(
   const add = await runGit(projectDir, ['add', '-A']);
   if (!add.ok) return { ok: false, branch: '', commitSha: '', pushed: false, error: add.stderr.trim() };
 
-  const st = await runGit(projectDir, ['status', '--porcelain']);
+  // Unstage any local tokens, keys, or .env files (including deleted or nested files).
+  const stagedRaw = await runGit(projectDir, ['-c', 'core.quotepath=false', 'diff', '--cached', '--name-only', '-z']);
+  if (stagedRaw.ok && stagedRaw.stdout) {
+    for (const rel of stagedRaw.stdout.split('\0').filter(Boolean)) {
+      if (isSensitiveRepoPath(rel)) {
+        await runGit(projectDir, ['reset', 'HEAD', '--', rel]);
+      }
+    }
+  }
+
+  const st = await runGit(projectDir, ['diff', '--cached', '--name-only']);
   if (st.stdout.trim().length > 0) {
     const cm = await runGit(projectDir, ['commit', '-m', message.trim() || 'MeshDev task update']);
     if (!cm.ok) return { ok: false, branch: '', commitSha: '', pushed: false, error: cm.stderr.trim() };
@@ -150,19 +174,26 @@ export interface DiffFileSummary {
   diff: string;
 }
 
+function isValidBranchName(raw: string): boolean {
+  const target = raw.trim();
+  if (!target || target.length > 128) return false;
+  if (target.startsWith('-') || target.includes('..') || target.includes('@{')) return false;
+  return /^[A-Za-z0-9_./-]+$/.test(target);
+}
+
 export async function getBranchDiff(
   projectDir: string,
   branch: string
 ): Promise<{ ok: boolean; branch: string; files: DiffFileSummary[]; raw: string; error?: string }> {
   const target = branch.trim();
-  if (!target || /[^A-Za-z0-9_./-]/.test(target)) {
+  if (!isValidBranchName(target)) {
     return { ok: false, branch: target, files: [], raw: '', error: 'Invalid branch name' };
   }
   // Compare against HEAD if branch exists locally or on origin
   const candidates = [target, `origin/${target}`];
   let ref: string | null = null;
   for (const c of candidates) {
-    const check = await runGit(projectDir, ['rev-parse', '--verify', c]);
+    const check = await runGit(projectDir, ['rev-parse', '--verify', '--end-of-options', c]);
     if (check.ok) {
       ref = c;
       break;
@@ -172,16 +203,32 @@ export async function getBranchDiff(
     return { ok: false, branch: target, files: [], raw: '', error: `Branch "${target}" not found locally (try Fetch first)` };
   }
 
-  const diffRes = await runGit(projectDir, ['diff', `HEAD...${ref}`]);
-  const raw = diffRes.stdout || (await runGit(projectDir, ['show', '--stat', '--patch', ref])).stdout;
+  const diffRes = await runGit(projectDir, ['-c', 'core.quotepath=false', 'diff', `HEAD...${ref}`]);
+  const raw = diffRes.stdout;
+
+  const parseChunkPath = (lines: string[]): string => {
+    for (const l of lines) {
+      if (l.startsWith('+++ b/')) return l.slice(6).replace(/\t$/, '');
+      if (l.startsWith('rename to ')) return l.slice(10);
+    }
+    for (const l of lines) {
+      if (l.startsWith('--- a/')) return l.slice(6).replace(/\t$/, '');
+    }
+    const header = lines[0] || '';
+    if (header.startsWith('a/')) {
+      const rest = header.slice(2);
+      for (let idx = rest.indexOf(' b/'); idx >= 0; idx = rest.indexOf(' b/', idx + 1)) {
+        if (rest.slice(0, idx) === rest.slice(idx + 3)) return rest.slice(0, idx);
+      }
+    }
+    return header.slice(0, 80);
+  };
 
   const files: DiffFileSummary[] = [];
   const chunks = raw.split(/^diff --git /m).filter((c) => c.trim().length > 0);
   for (const chunk of chunks.slice(0, 40)) {
     const lines = chunk.split(/\r?\n/);
-    const header = lines[0] || '';
-    const m = /b\/(.+)$/.exec(header);
-    const filePath = m ? m[1] : header.slice(0, 80);
+    const filePath = parseChunkPath(lines);
     let added = 0;
     let removed = 0;
     for (const l of lines) {
@@ -212,7 +259,14 @@ export async function createSafetyCheckpoint(
   const res = await runGit(projectDir, ['stash', 'push', '-u', '-m', msg]);
   if (!res.ok) return { ok: false, note: res.stderr.trim() };
   // Immediately re-apply so working tree keeps user edits while stash holds a rollback copy.
-  await runGit(projectDir, ['stash', 'apply', 'stash@{0}']);
+  const applyRes = await runGit(projectDir, ['stash', 'apply', 'stash@{0}']);
+  if (!applyRes.ok) {
+    return {
+      ok: false,
+      ref: 'stash@{0}',
+      note: `Checkpoint stored in stash@{0}, but re-applying edits failed: ${applyRes.stderr.trim()}. Run rollback or git stash pop.`,
+    };
+  }
   return { ok: true, ref: 'stash@{0}', note: `Saved checkpoint (${msg})` };
 }
 
@@ -232,13 +286,21 @@ export async function mergeBranchSafe(
   dryRun = false
 ): Promise<{ ok: boolean; output: string }> {
   const target = branch.trim();
-  if (!target || /[^A-Za-z0-9_./-]/.test(target)) {
+  if (!isValidBranchName(target)) {
     return { ok: false, output: 'Invalid branch name' };
   }
-  const args = dryRun ? ['merge', '--no-commit', '--no-ff', target] : ['merge', '--no-ff', target];
-  const res = await runGit(projectDir, args, 25000);
   if (dryRun) {
-    await runGit(projectDir, ['merge', '--abort']);
+    const existingMerge = await runGit(projectDir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
+    if (existingMerge.ok) {
+      return { ok: false, output: 'A merge is already in progress in this repository. Finish or abort it first.' };
+    }
+    const res = await runGit(projectDir, ['merge', '--no-commit', '--no-ff', '--end-of-options', target], 25000);
+    const afterMerge = await runGit(projectDir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
+    if (afterMerge.ok) {
+      await runGit(projectDir, ['merge', '--abort']);
+    }
+    return { ok: res.ok, output: (res.stdout + '\n' + res.stderr).trim() };
   }
+  const res = await runGit(projectDir, ['merge', '--no-ff', '--end-of-options', target], 25000);
   return { ok: res.ok, output: (res.stdout + '\n' + res.stderr).trim() };
 }

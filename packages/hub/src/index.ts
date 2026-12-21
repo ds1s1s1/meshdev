@@ -19,14 +19,15 @@ async function main() {
           name: `Default Room ${code}`,
           secret: process.env.MESHDEV_DEFAULT_TOKEN || undefined,
         });
-        defaultInfo = `\nDefault room created: ${created.room.code}\nRoom token:           ${created.secret}`;
+        const masked = created.secret.length > 8 ? `${created.secret.slice(0, 6)}...` : '***';
+        defaultInfo = `\nDefault room created: ${created.room.code}\nRoom token (masked) : ${masked} (set MESHDEV_DEFAULT_TOKEN to manage explicitly)`;
       }
     } catch {
       // Ignore if already exists
     }
   }
 
-  console.log(
+  process.stdout.write(
     [
       '==========================================',
       '  MeshDev Hub is running',
@@ -38,11 +39,11 @@ async function main() {
       '==========================================',
     ]
       .filter(Boolean)
-      .join('\n')
+      .join('\n') + '\n'
   );
 
   const shutdown = async () => {
-    console.log('\nShutting down MeshDev Hub...');
+    process.stdout.write('\nShutting down MeshDev Hub...\n');
     await hub.close();
     process.exit(0);
   };

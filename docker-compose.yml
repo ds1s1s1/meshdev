@@ -2,13 +2,18 @@ services:
   meshdev-hub:
     build: .
     ports:
-      - "3847:3847"
+      # Bind to loopback only; expose remotely via TLS reverse proxy, Tailscale, or Cloudflare Tunnel.
+      - "127.0.0.1:3847:3847"
     environment:
       PORT: "3847"
       MESHDEV_HOST: "0.0.0.0"
       MESHDEV_DB_PATH: "/app/data/meshdev.sqlite"
-      # Optional: protect POST /api/rooms with a bearer token on public deployments
-      # MESHDEV_ADMIN_SECRET: "change-me"
+      # Strongly recommended for shared/public deployments:
+      # MESHDEV_ADMIN_SECRET: "change-me-to-a-long-random-secret"
     volumes:
       - ./data:/app/data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
