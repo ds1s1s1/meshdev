@@ -1,0 +1,90 @@
+name: Build & Verify Windows Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck all workspaces
+        run: |
+          npx tsc --noEmit -p packages/protocol/tsconfig.json
+          npx tsc --noEmit -p packages/hub/tsconfig.json
+          npx tsc --noEmit -p packages/bridge-claude/tsconfig.json
+          npx tsc --noEmit -p packages/bridge-antigravity/tsconfig.json
+          npx tsc --noEmit -p packages/desktop/tsconfig.json
+
+      - name: Audit dependencies (prod + high threshold)
+        run: |
+          npm audit --omit=dev
+          npm audit --audit-level=high
+
+      - name: Run E2E test suite
+        run: npm test
+
+      - name: Build and package Windows executable
+        run: npm run build:exe
+
+      - name: Smoke test packaged MeshDev.exe
+        run: |
+          $p = Start-Process -FilePath "packages/desktop/release/win-unpacked/MeshDev.exe" -ArgumentList "--smoke-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) {
+            throw "MeshDev.exe --smoke-test exited with code $($p.ExitCode)"
+          }
+
+      - name: Generate SHA-256 checksums
+        run: |
+          Get-FileHash "packages/desktop/release/MeshDev-*.exe" -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content -Path "packages/desktop/release/SHA256SUMS.txt" -Encoding ascii
+          Get-Content "packages/desktop/release/SHA256SUMS.txt"
+
+      - name: Upload unsigned Windows release artifact
+        id: upload-unsigned-artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: meshdev-windows-x64-unsigned
+          path: |
+            packages/desktop/release/MeshDev-*.exe
+            packages/desktop/release/SHA256SUMS.txt
+          if-no-files-found: error
+
+      # Once enrolled in SignPath Foundation, enable the signing step below on release tags:
+      # - name: Submit signing request (SignPath)
+      #   if: startsWith(github.ref, 'refs/tags/v')
+      #   uses: signpath/github-action-submit-signing-request@v3
+      #   with:
+      #     api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+      #     organization-id: "<SignPath organization id>"
+      #     project-slug: "<SignPath project slug>"
+      #     signing-policy-slug: "release-signing"
+      #     github-artifact-id: ${{ steps.upload-unsigned-artifact.outputs.artifact-id }}
+      #     wait-for-completion: true
+      #     output-artifact-directory: packages/desktop/release/signed

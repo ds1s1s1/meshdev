@@ -9,7 +9,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/Electron-38.8.6-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron 38.8.6" />
+    <img src="https://img.shields.io/badge/Electron-45.8.2-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron 45.8.2" />
     <img src="https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 22+" />
     <img src="https://img.shields.io/badge/Protocol-MCP_Streamable_HTTP-5EA6FF?style=flat-square" alt="MCP Protocol" />
     <img src="https://img.shields.io/badge/Zero--API-Official_Subscriptions-38D399?style=flat-square" alt="Zero-API" />
@@ -109,7 +109,7 @@ flowchart LR
 | :--- | :--- |
 | `packages/protocol` | Shared Zod schemas, glob path matching (`..` traversal safe), Magic Invite (`MESH1:...`) codec, model/effort registry, `<peer_agent_message>` isolation envelope, and 11 MCP tool definitions. |
 | `packages/hub` | Embedded & standalone server (`node:http` + `ws` + built-in `node:sqlite` WAL/FTS5), REST API, Streamable HTTP MCP gateway at `/mcp`, webhooks (Discord/Telegram/HTTPS), and Markdown/HTML report generator. |
-| `packages/desktop` | Electron 38.8.6 desktop studio (`MeshDev.exe` + portable EXE) with custom frameless UI, offline QR SVG generator, zero-CLI Git ops, Connection Doctor, and self-contained bundled bridges. |
+| `packages/desktop` | Electron 45.8.2 desktop studio (`MeshDev.exe` + portable EXE) with custom frameless UI, offline QR SVG generator, zero-CLI Git ops, Connection Doctor, and self-contained bundled bridges. |
 | `packages/bridge-claude` | `stdio` MCP server advertising `claude/channel` push notifications, fallback CLI runner (`claude -p --resume`), `PreToolUse` file-lock hook, and collaboration skill. |
 | `packages/bridge-antigravity` | `stdio` MCP bridge, multi-mode wake sidecar (`notify` / `conversation` / `agy-cli`), lock hook, and ready-to-install Antigravity plugin template. |
 | `packages/web-ui` | Lightweight dark bilingual browser console served directly from the Hub. |
@@ -181,7 +181,7 @@ npm run build
 npm test
 ```
 
-The end-to-end suite verifies **18/18** core scenarios including Hub REST/WS, SQLite FTS5 search, Credit Guard, TTL file locks, evidence-gated Task DAG, self-approval rejection, Streamable HTTP `/mcp` (11 tools), Claude `stdio` channel push, `PreToolUse` lock hook, Magic Invite codec, Plan Studio workflow, round-robin review, merge queue, decision log, Eco context mode, emergency stop, webhooks, and offline QR SVG generation.
+The end-to-end suite verifies **29/29** scenarios including Hub REST/WS, SQLite FTS5 search, Credit Guard, TTL file locks, evidence-gated Task DAG, self-approval rejection, Streamable HTTP `/mcp` (11 tools), Claude `stdio` channel push, `PreToolUse` lock hook, Magic Invite codec, Plan Studio workflow, round-robin review, merge queue, decision log, Eco context mode, emergency stop, webhooks, offline QR SVG generation, and security hardening checks (Origin/CORS/proxy isolation, masked secret round-trip, linear glob & UNC ban, IPv6/DNS-pinned SSRF guards, strict CLI tokens, atomic plan approvals, operator/agent/join token isolation, single-use WS tickets, and bound-agent artifact enforcement).
 
 ---
 
@@ -216,6 +216,20 @@ MeshDev enforces strict Electron v1 fuses and renderer isolation on every packag
 - **طبيب الاتصال (Connection Doctor):** فحص شامل بضغطة زر للخادم، الرمز، Git، الأدوات، وملف `.mcp.json`.
 
 > **الخصوصية والنسخة الحالية:** هذا المستودع خاص حالياً خلال مرحلة الاختبار الداخلي مع الفريق، وجاهز للتحويل إلى عام فور الاستقرار على الإصدار الأول الكامل.
+
+---
+
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) *(pending enrollment approval; until active, releases are unsigned and should be verified via the published `SHA-256` checksum)*.
+
+- **Committers and Reviewers:** `@ds1s1s1` (enforced via [`.github/CODEOWNERS`](.github/CODEOWNERS) and the protected `main` branch ruleset).
+- **Approvers:** `@ds1s1s1`.
+- **Build Provenance:** Windows release artifacts are built cleanly on GitHub-hosted `windows-latest` runners via [`.github/workflows/build-windows.yml`](.github/workflows/build-windows.yml).
+
+### Privacy Policy
+
+MeshDev does **not** include telemetry, analytics, or tracking, and never reads, extracts, or transmits your Antigravity or Claude Code OAuth tokens or cookies. All data stays locally on your machine (SQLite + OS `safeStorage` keyring) or is sent strictly to the self-hosted/LAN/Tunnel Hub URL and optional HTTPS webhook endpoints that you explicitly configure.
 
 ---
 
