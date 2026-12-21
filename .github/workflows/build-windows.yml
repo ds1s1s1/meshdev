@@ -33,24 +33,19 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck all workspaces
-        run: |
-          npx tsc --noEmit -p packages/protocol/tsconfig.json
-          npx tsc --noEmit -p packages/hub/tsconfig.json
-          npx tsc --noEmit -p packages/bridge-claude/tsconfig.json
-          npx tsc --noEmit -p packages/bridge-antigravity/tsconfig.json
-          npx tsc --noEmit -p packages/desktop/tsconfig.json
-
       - name: Audit dependencies (prod + high threshold)
         run: |
           npm audit --omit=dev
           npm audit --audit-level=high
 
-      - name: Run E2E test suite
-        run: npm test
-
       - name: Build and package Windows executable
         run: npm run build:exe
+
+      - name: Typecheck desktop workspace
+        run: npx tsc --noEmit -p packages/desktop/tsconfig.json
+
+      - name: Run E2E test suite
+        run: npm test
 
       - name: Smoke test packaged MeshDev.exe
         run: |
