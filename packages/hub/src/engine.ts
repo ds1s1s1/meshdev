@@ -8,11 +8,14 @@ import {
   normalizeRepoPath,
   pathsOverlap,
   type AgentCard,
+  type AgentStreamInput,
   type Artifact,
   type ArtifactSummary,
   type DecisionEntry,
   type FileLock,
   type HumanGates,
+  type InboxClaim,
+  type InboxDoneInput,
   type LockMode,
   type MeshGitSyncInput,
   type MeshJoinInput,
@@ -32,6 +35,7 @@ import {
   type WsEventType,
 } from '@meshdev/protocol';
 import { generateRoomCode, generateSecret, verifyToken } from './auth.js';
+import { SYSTEM_SENDER, buildBriefing, buildTurnPrompt } from './briefing.js';
 import { sendRoomWebhook } from './webhooks.js';
 
 export class MeshError extends Error {
@@ -45,6 +49,23 @@ export class MeshError extends Error {
 }
 
 const MAX_ARTIFACT_BYTES = 1_500_000;
+const DEFAULT_TURN_BUDGET = 40;
+/** A message is dropped after this many turns that ended in a crash. */
+const MAX_DELIVERY_ATTEMPTS = 3;
+const MAX_ITEMS_PER_TURN = 20;
+
+/** Asking one of these means the sender is waiting for the answer. */
+const EXPECTS_ANSWER: ReadonlySet<Message['msgType']> = new Set<Message['msgType']>([
+  'question',
+  'handoff',
+  'proposal',
+  'blocker',
+]);
+
+const SELECT_AGENT = `SELECT agents.*, (
+    SELECT COUNT(*) FROM deliveries d
+    WHERE d.room_code = agents.room_code AND d.agent_id = agents.agent_id AND d.state IN ('pending', 'held', 'working')
+  ) AS inbox FROM agents`;
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -154,6 +175,7 @@ function mapAgentRow(row: Record<string, unknown>): AgentCard {
     gitCommit: row.git_commit ? String(row.git_commit) : undefined,
     status: String(row.status) as AgentCard['status'],
     lastSeenAt: String(row.last_seen_at),
+    inbox: Number(row.inbox ?? 0),
   };
 }
 
@@ -172,6 +194,8 @@ function mapMessageRow(row: Record<string, unknown>): Message {
     model: row.model ? String(row.model) : null,
     effort: row.effort ? String(row.effort) : null,
     createdAt: String(row.created_at),
+    replyTo: row.reply_to ? Number(row.reply_to) : null,
+    recipients: parseJsonArray<string>(row.recipients_json),
   };
 }
 
@@ -311,7 +335,7 @@ export class MeshEngine extends EventEmitter {
     const secret = opts.secret || generateSecret();
     const operatorSecret = opts.operatorSecret || generateSecret();
     const mode: RoomMode = opts.mode || 'plan';
-    const turnBudget = typeof opts.turnBudget === 'number' ? Math.max(0, Math.floor(opts.turnBudget)) : 8;
+    const turnBudget = typeof opts.turnBudget === 'number' ? Math.max(0, Math.floor(opts.turnBudget)) : DEFAULT_TURN_BUDGET;
     const ts = nowIso();
 
     this.db
@@ -468,6 +492,7 @@ export class MeshEngine extends EventEmitter {
       webhookUrl?: string | null;
       webhookType?: WebhookType;
       telegramChatId?: string | null;
+      turnBudget?: number;
     }
   ): Room {
     const code = roomCode.toUpperCase();
@@ -494,6 +519,7 @@ export class MeshEngine extends EventEmitter {
       )
       .run(ecoMode ? 1 : 0, JSON.stringify(humanGates), webhookUrl, webhookType, telegramChatId, nowIso(), code);
 
+    if (patch.turnBudget !== undefined) return this.addTurnBudget(code, patch.turnBudget - current.turnBudget);
     const room = this.getRoom(code);
     this.emitWs(code, 'room.updated', room);
     return room;
@@ -514,6 +540,10 @@ export class MeshEngine extends EventEmitter {
     this.db
       .prepare("UPDATE rooms SET status = 'paused', emergency_stopped = 1, updated_at = ? WHERE code = ?")
       .run(nowIso(), code);
+    this.db
+      .prepare("UPDATE deliveries SET state = 'cancelled', updated_at = ? WHERE room_code = ? AND state IN ('pending', 'held', 'working')")
+      .run(nowIso(), code);
+    for (const agent of this.listAgents(code)) this.emitWs(code, 'agent.updated', agent);
     const room = this.getRoom(code);
     this.emitWs(code, 'room.updated', room);
     this.emitWs(code, 'room.emergency_stop', { reason, at: nowIso() });
@@ -530,14 +560,15 @@ export class MeshEngine extends EventEmitter {
       .run(newStatus, nowIso(), code);
     const room = this.getRoom(code);
     this.emitWs(code, 'room.updated', room);
+    if (room.status === 'active') this.releaseHeld(code);
+    this.notifyInboxes(code);
     return room;
   }
 
   addTurnBudget(roomCode: string, delta: number = 5): Room {
     const code = roomCode.toUpperCase();
     const current = this.getRoom(code);
-    const add = Math.max(1, Math.floor(delta));
-    const newBudget = current.turnBudget + add;
+    const newBudget = Math.max(1, current.turnBudget + Math.floor(delta));
     const newStatus: RoomStatus =
       current.status === 'awaiting_approval' && current.turnsUsed < newBudget ? 'active' : current.status;
     this.db
@@ -545,6 +576,7 @@ export class MeshEngine extends EventEmitter {
       .run(newBudget, newStatus, nowIso(), code);
     const room = this.getRoom(code);
     this.emitWs(code, 'room.updated', room);
+    if (room.status === 'active') this.releaseHeld(code);
     return room;
   }
 
@@ -565,6 +597,9 @@ export class MeshEngine extends EventEmitter {
   ): { agent: AgentCard; agentToken: string } {
     const code = roomCode.toUpperCase();
     this.getRoom(code);
+    if (/^(?:meshdev|all|human-operator|human:.*)$/i.test(input.agentId)) {
+      throw new MeshError(`"${input.agentId}" is reserved and cannot be an agent id`, 400);
+    }
     const existingAgents = this.listAgents(code);
     const existing = existingAgents.find((a) => a.agentId === input.agentId);
     const existingTokenRow = existing
@@ -653,7 +688,7 @@ export class MeshEngine extends EventEmitter {
       );
 
     const row = this.db
-      .prepare('SELECT * FROM agents WHERE room_code = ? AND agent_id = ?')
+      .prepare(`${SELECT_AGENT} WHERE room_code = ? AND agent_id = ?`)
       .get(code, input.agentId);
     const agent = mapAgentRow(row!);
     this.emitWs(code, 'agent.updated', agent);
@@ -662,7 +697,7 @@ export class MeshEngine extends EventEmitter {
 
   getAgent(roomCode: string, agentId: string): AgentCard | null {
     const row = this.db
-      .prepare('SELECT * FROM agents WHERE room_code = ? AND agent_id = ?')
+      .prepare(`${SELECT_AGENT} WHERE room_code = ? AND agent_id = ?`)
       .get(roomCode.toUpperCase(), agentId);
     return row ? mapAgentRow(row) : null;
   }
@@ -710,6 +745,11 @@ export class MeshEngine extends EventEmitter {
         agentId
       );
 
+    if (patch.isLead === true && !existing.isLead) {
+      for (const other of this.listAgents(code)) {
+        if (other.agentId !== agentId) this.emitWs(code, 'agent.updated', other);
+      }
+    }
     const updated = this.getAgent(code, agentId)!;
     this.emitWs(code, 'agent.updated', updated);
     return updated;
@@ -780,6 +820,7 @@ export class MeshEngine extends EventEmitter {
       const updated = this.getTask(code, id);
       transferred.push(updated);
       this.emitWs(code, 'task.updated', updated);
+      if (updated.assignee && (updated.status === 'ready' || updated.status === 'claimed')) this.startTask(code, updated);
     }
 
     return { releasedLocks: Number(lockRes.changes), transferredTasks: transferred };
@@ -792,7 +833,12 @@ export class MeshEngine extends EventEmitter {
       .prepare('DELETE FROM agents WHERE room_code = ? AND agent_id = ?')
       .run(code, agentId);
     if (res.changes > 0) {
+      this.db.prepare('DELETE FROM deliveries WHERE room_code = ? AND agent_id = ?').run(code, agentId);
       this.emitWs(code, 'agent.removed', { agentId });
+      const remaining = this.listAgents(code);
+      if (remaining.length > 0 && !remaining.some((a) => a.isLead)) {
+        this.updateAgentProfile(code, remaining[0].agentId, { isLead: true });
+      }
       return true;
     }
     return false;
@@ -801,7 +847,7 @@ export class MeshEngine extends EventEmitter {
   setAgentPresence(roomCode: string, agentId: string, status: 'online' | 'offline'): AgentCard | null {
     const code = roomCode.toUpperCase();
     const row = this.db
-      .prepare('SELECT * FROM agents WHERE room_code = ? AND agent_id = ?')
+      .prepare(`${SELECT_AGENT} WHERE room_code = ? AND agent_id = ?`)
       .get(code, agentId);
     if (!row) return null;
     this.db
@@ -812,10 +858,15 @@ export class MeshEngine extends EventEmitter {
     return updated;
   }
 
+  /** After a restart nobody is connected yet, whatever the database says. */
+  markAllAgentsOffline(): void {
+    this.db.prepare("UPDATE agents SET status = 'offline'").run();
+  }
+
   listAgents(roomCode: string): AgentCard[] {
     const code = roomCode.toUpperCase();
     const rows = this.db
-      .prepare('SELECT * FROM agents WHERE room_code = ? ORDER BY is_lead DESC, name ASC')
+      .prepare(`${SELECT_AGENT} WHERE room_code = ? ORDER BY is_lead DESC, name ASC`)
       .all(code);
     return rows.map(mapAgentRow);
   }
@@ -824,25 +875,30 @@ export class MeshEngine extends EventEmitter {
 
   sendMessage(
     roomCode: string,
-    input: MeshSendInput
+    input: MeshSendInput,
+    explicitRecipients?: string[]
   ): { message: Message; wakeEmitted: boolean; room: Room } {
     const code = roomCode.toUpperCase();
     let room = this.getRoom(code);
     const senderAgent = this.getAgent(code, input.senderId);
+    const targetAgent = input.targetAgent && input.targetAgent !== 'all' ? input.targetAgent : null;
+    if (targetAgent && !this.getAgent(code, targetAgent) && ACTIONABLE_MESSAGE_TYPES.has(input.msgType)) {
+      const ids = this.listAgents(code).map((a) => a.agentId);
+      throw new MeshError(`No agent "${targetAgent}" in this room. Agents: ${ids.join(', ') || 'none'}`, 404);
+    }
 
+    const isHuman = input.msgType === 'human_directive';
+    const isSystem = input.senderId === SYSTEM_SENDER;
+    const recipients = explicitRecipients ?? this.recipientsFor(code, input);
     const senderName = input.senderName || senderAgent?.name || input.senderId;
-    const senderOwner =
-      input.senderOwner || senderAgent?.owner || (input.msgType === 'human_directive' ? 'human' : 'unknown');
-    const model = input.model ?? senderAgent?.model ?? null;
-    const effort = input.effort ?? senderAgent?.effort ?? null;
-    const ts = nowIso();
+    const senderOwner = input.senderOwner || senderAgent?.owner || (isHuman ? 'human' : 'unknown');
 
     const result = this.db
       .prepare(
         `INSERT INTO messages (
-          room_code, sender_id, sender_name, sender_owner, target_agent,
-          msg_type, task_id, body, artifact_ids_json, model, effort, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          room_code, sender_id, sender_name, sender_owner, target_agent, msg_type, task_id,
+          body, artifact_ids_json, model, effort, created_at, reply_to, recipients_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         code,
@@ -854,9 +910,11 @@ export class MeshEngine extends EventEmitter {
         input.taskId ?? null,
         input.body,
         JSON.stringify(input.artifactIds ?? []),
-        model,
-        effort,
-        ts
+        input.model ?? senderAgent?.model ?? null,
+        input.effort ?? senderAgent?.effort ?? null,
+        nowIso(),
+        input.replyTo ?? null,
+        JSON.stringify(recipients)
       );
 
     const msgId = Number(result.lastInsertRowid);
@@ -868,7 +926,7 @@ export class MeshEngine extends EventEmitter {
       .run(code, msgId, senderName, input.msgType, input.body);
 
     const message = mapMessageRow(this.db.prepare('SELECT * FROM messages WHERE id = ?').get(msgId)!);
-    this.emitWs(code, 'message.created', message, message.targetAgent);
+    this.emitWs(code, 'message.created', message, targetAgent);
 
     // Auto-record decision messages in the Decision Log
     if (message.msgType === 'decision') {
@@ -881,70 +939,331 @@ export class MeshEngine extends EventEmitter {
       });
     }
 
-    let wakeEmitted = false;
-    const isActionable = ACTIONABLE_MESSAGE_TYPES.has(message.msgType);
-    const isHuman = message.msgType === 'human_directive';
+    const needsWork = ACTIONABLE_MESSAGE_TYPES.has(message.msgType) || recipients.length > 0;
+    if (!needsWork) return { message, wakeEmitted: false, room };
 
-    if (isActionable) {
-      if (isHuman) {
-        if (!room.emergencyStopped) {
-          this.emitWs(code, 'human.directive', message, message.targetAgent);
-          wakeEmitted = true;
-        }
-      } else if (room.emergencyStopped || room.status === 'paused' || room.status === 'awaiting_approval') {
-        wakeEmitted = false;
-      } else if (
-        senderAgent &&
-        ((senderAgent.cooldownUntil && new Date(senderAgent.cooldownUntil).getTime() > Date.now()) ||
-          (senderAgent.turnBudget > 0 && senderAgent.turnsUsed >= senderAgent.turnBudget))
-      ) {
-        wakeEmitted = false;
-      } else if (room.turnsUsed >= room.turnBudget) {
-        this.db
-          .prepare("UPDATE rooms SET status = 'awaiting_approval', updated_at = ? WHERE code = ?")
-          .run(nowIso(), code);
-        room = this.getRoom(code);
-        this.emitWs(code, 'room.updated', room);
-        this.emitWs(code, 'room.budget_exhausted', {
-          turnsUsed: room.turnsUsed,
-          turnBudget: room.turnBudget,
-          lastMessageId: message.id,
-        });
-        wakeEmitted = false;
-      } else {
-        const nextTurns = room.turnsUsed + 1;
-        const nextStatus: RoomStatus = nextTurns >= room.turnBudget ? 'awaiting_approval' : 'active';
-        this.db
-          .prepare('UPDATE rooms SET turns_used = ?, status = ?, updated_at = ? WHERE code = ?')
-          .run(nextTurns, nextStatus, nowIso(), code);
-        if (senderAgent) {
-          this.db
-            .prepare('UPDATE agents SET turns_used = turns_used + 1, last_seen_at = ? WHERE room_code = ? AND agent_id = ?')
-            .run(nowIso(), code, senderAgent.agentId);
-          this.emitWs(code, 'agent.updated', this.getAgent(code, senderAgent.agentId)!);
-        }
-        room = this.getRoom(code);
-        this.emitWs(code, 'room.updated', room);
-        this.emitWs(code, 'peer.wake', message, message.targetAgent);
-        wakeEmitted = true;
-        if (nextStatus === 'awaiting_approval') {
-          this.emitWs(code, 'room.budget_exhausted', {
-            turnsUsed: room.turnsUsed,
-            turnBudget: room.turnBudget,
-            lastMessageId: message.id,
-          });
-        }
-      }
+    if (isHuman || isSystem) {
+      if (isHuman && !room.emergencyStopped) room = this.restartTurnCount(code, room);
+      this.deliver(message, 'pending');
+      if (room.emergencyStopped) return { message, wakeEmitted: false, room };
+      this.emitWs(code, isHuman ? 'human.directive' : 'peer.wake', message, targetAgent);
+      return { message, wakeEmitted: true, room };
     }
 
-    return { message, wakeEmitted, room };
+    const inCooldown = Boolean(senderAgent?.cooldownUntil && new Date(senderAgent.cooldownUntil).getTime() > Date.now());
+    if (inCooldown) return { message, wakeEmitted: false, room };
+
+    const overOwnLimit = Boolean(senderAgent && senderAgent.turnBudget > 0 && senderAgent.turnsUsed >= senderAgent.turnBudget);
+    if (room.emergencyStopped || room.status === 'paused' || room.status === 'awaiting_approval' || overOwnLimit) {
+      this.deliver(message, 'held');
+      return { message, wakeEmitted: false, room };
+    }
+
+    const nextTurns = room.turnsUsed + 1;
+    const fits = nextTurns <= room.turnBudget;
+    this.db
+      .prepare('UPDATE rooms SET turns_used = ?, status = ?, updated_at = ? WHERE code = ?')
+      .run(fits ? nextTurns : room.turnsUsed, nextTurns >= room.turnBudget ? 'awaiting_approval' : 'active', nowIso(), code);
+    if (fits && senderAgent) {
+      this.db
+        .prepare('UPDATE agents SET turns_used = turns_used + 1, last_seen_at = ? WHERE room_code = ? AND agent_id = ?')
+        .run(nowIso(), code, senderAgent.agentId);
+      this.emitWs(code, 'agent.updated', this.getAgent(code, senderAgent.agentId)!);
+    }
+    room = this.getRoom(code);
+    this.emitWs(code, 'room.updated', room);
+    this.deliver(message, fits ? 'pending' : 'held');
+    if (fits) this.emitWs(code, 'peer.wake', message, targetAgent);
+    if (room.status === 'awaiting_approval') {
+      this.emitWs(code, 'room.budget_exhausted', {
+        turnsUsed: room.turnsUsed,
+        turnBudget: room.turnBudget,
+        lastMessageId: message.id,
+      });
+    }
+    return { message, wakeEmitted: fits, room };
   }
 
-  listMessages(roomCode: string, limit = 150): Message[] {
+  // --- Inbox: what each agent still has to act on ---
+
+  private recipientsFor(code: string, input: MeshSendInput): string[] {
+    const agents = this.listAgents(code);
+    const others = agents.map((a) => a.agentId).filter((id) => id !== input.senderId);
+    if (input.msgType === 'reply') {
+      if (!input.replyTo) return [];
+      const row = this.db
+        .prepare('SELECT sender_id, msg_type FROM messages WHERE id = ? AND room_code = ?')
+        .get(input.replyTo, code);
+      if (!row || !EXPECTS_ANSWER.has(String(row.msg_type) as Message['msgType'])) return [];
+      return others.filter((id) => id === String(row.sender_id));
+    }
+    if (!ACTIONABLE_MESSAGE_TYPES.has(input.msgType)) return [];
+    if (input.targetAgent === 'all') return others;
+    if (input.targetAgent) return others.filter((id) => id === input.targetAgent);
+    const lead = agents.find((a) => a.isLead) ?? agents[0];
+    if (!lead) return [];
+    if (lead.agentId !== input.senderId) return [lead.agentId];
+    // The lead asking for a review without naming anyone means "whoever can", not "everyone at once".
+    return input.msgType === 'review' ? others.slice(0, 1) : others;
+  }
+
+  private deliver(message: Message, state: 'pending' | 'held'): void {
+    for (const agentId of message.recipients) {
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO deliveries (room_code, agent_id, message_id, state, updated_at) VALUES (?, ?, ?, ?, ?)`
+        )
+        .run(message.roomCode, agentId, message.id, state, nowIso());
+      this.notifyInbox(message.roomCode, agentId);
+    }
+  }
+
+  private notifyInbox(code: string, agentId: string): void {
+    const agent = this.getAgent(code, agentId);
+    if (!agent) return;
+    this.emitWs(code, 'agent.updated', agent);
+    this.emitWs(code, 'inbox.updated', { agentId, pending: agent.inbox }, agentId);
+  }
+
+  private notifyInboxes(code: string): void {
+    for (const agent of this.listAgents(code)) if (agent.inbox > 0) this.notifyInbox(code, agent.agentId);
+  }
+
+  private releaseHeld(code: string): void {
+    const res = this.db
+      .prepare("UPDATE deliveries SET state = 'pending', updated_at = ? WHERE room_code = ? AND state = 'held'")
+      .run(nowIso(), code);
+    if (res.changes > 0) this.notifyInboxes(code);
+  }
+
+  /** The limit is on agents talking among themselves, so a person writing starts the count again. */
+  private restartTurnCount(code: string, room: Room): Room {
+    if (room.turnsUsed === 0 && room.status !== 'awaiting_approval') return room;
+    this.db
+      .prepare("UPDATE rooms SET turns_used = 0, status = CASE WHEN status = 'awaiting_approval' THEN 'active' ELSE status END, updated_at = ? WHERE code = ?")
+      .run(nowIso(), code);
+    const updated = this.getRoom(code);
+    this.emitWs(code, 'room.updated', updated);
+    if (updated.status === 'active') this.releaseHeld(code);
+    return updated;
+  }
+
+  /** Agents driven by the runner. They end their turn instead of waiting, so they are not offered mesh_wait. */
+  private readonly managedAgents = new Set<string>();
+
+  isManagedAgent(roomCode: string, agentId: string): boolean {
+    return this.managedAgents.has(`${roomCode.toUpperCase()}:${agentId}`);
+  }
+
+  getBriefing(roomCode: string, agentId: string): string {
+    const code = roomCode.toUpperCase();
+    const me = this.getAgent(code, agentId);
+    if (!me) throw new MeshError(`Agent "${agentId}" not found`, 404);
+    this.managedAgents.add(`${code}:${agentId}`);
+    return buildBriefing(this.getRoom(code), me, this.listAgents(code));
+  }
+
+  streamTurn(roomCode: string, agentId: string, input: AgentStreamInput): void {
+    this.emitWs(roomCode.toUpperCase(), 'agent.stream', { ...input, agentId });
+  }
+
+  claimInbox(roomCode: string, agentId: string, opts: { recover?: boolean; fresh?: boolean } = {}): InboxClaim {
+    const code = roomCode.toUpperCase();
+    const room = this.getRoom(code);
+    const me = this.getAgent(code, agentId);
+    if (!me) throw new MeshError(`Agent "${agentId}" not found`, 404);
+    if (opts.recover) {
+      this.db
+        .prepare("UPDATE deliveries SET state = 'pending', updated_at = ? WHERE room_code = ? AND agent_id = ? AND state = 'working'")
+        .run(nowIso(), code, agentId);
+    }
+
+    const nothing = (held: InboxClaim['held']): InboxClaim => ({ items: [], prompt: null, held });
+    if (room.emergencyStopped) return nothing('stopped');
+    if (me.cooldownUntil && new Date(me.cooldownUntil).getTime() > Date.now()) return nothing('cooldown');
+
+    const paused = room.status === 'paused';
+    const items = this.db
+      .prepare(
+        `SELECT m.* FROM deliveries d JOIN messages m ON m.id = d.message_id
+         WHERE d.room_code = ? AND d.agent_id = ? AND d.state = 'pending' ${paused ? "AND m.msg_type = 'human_directive'" : ''}
+         ORDER BY m.id ASC LIMIT ?`
+      )
+      .all(code, agentId, MAX_ITEMS_PER_TURN)
+      .map(mapMessageRow);
+    if (items.length === 0) {
+      if (me.inbox === 0) return nothing(null);
+      return nothing(paused ? 'paused' : room.status === 'awaiting_approval' ? 'budget' : null);
+    }
+
+    const mark = this.db.prepare(
+      "UPDATE deliveries SET state = 'working', attempts = attempts + 1, updated_at = ? WHERE room_code = ? AND agent_id = ? AND message_id = ?"
+    );
+    for (const item of items) {
+      mark.run(nowIso(), code, agentId, item.id);
+      if (!item.taskId || item.msgType !== 'handoff') continue;
+      const task = this.listTasks(code).find((t) => t.id === item.taskId);
+      if (task?.assignee === agentId && task.status === 'ready') this.claimTask(code, task.id, agentId);
+    }
+
+    const lastSeen = opts.fresh
+      ? 0
+      : Number(
+          this.db
+            .prepare('SELECT last_seen_message_id AS id FROM agents WHERE room_code = ? AND agent_id = ?')
+            .get(code, agentId)?.id ?? 0
+        );
+    const recent = this.listMessages(code, 60);
+    const itemIds = new Set(items.map((m) => m.id));
+    const news = recent
+      .filter((m) => m.id > lastSeen && !itemIds.has(m.id) && !m.recipients.includes(agentId))
+      .filter((m) => m.senderId !== agentId || opts.fresh)
+      .slice(opts.fresh ? -30 : -12);
+    const newest = recent.at(-1)?.id ?? 0;
+    this.db
+      .prepare('UPDATE agents SET last_seen_message_id = ?, last_seen_at = ? WHERE room_code = ? AND agent_id = ?')
+      .run(newest, nowIso(), code, agentId);
+
+    const prompt = buildTurnPrompt({
+      room,
+      me,
+      agents: this.listAgents(code),
+      tasks: this.listTasks(code),
+      locks: this.listLocks(code),
+      news,
+      items,
+    });
+    return { items, prompt, held: null };
+  }
+
+  finishInbox(roomCode: string, agentId: string, input: InboxDoneInput): { message: Message | null } {
+    const code = roomCode.toUpperCase();
+    const me = this.getAgent(code, agentId);
+    if (!me) throw new MeshError(`Agent "${agentId}" not found`, 404);
+
+    const items: Message[] = [];
+    for (const id of input.messageIds) {
+      const row = this.db
+        .prepare(
+          `SELECT m.*, d.attempts AS attempts FROM deliveries d JOIN messages m ON m.id = d.message_id
+           WHERE d.room_code = ? AND d.agent_id = ? AND d.message_id = ? AND d.state = 'working'`
+        )
+        .get(code, agentId, id);
+      if (!row) continue;
+      const waitingForLimit = Boolean(me.cooldownUntil && new Date(me.cooldownUntil).getTime() > Date.now());
+      const attempts = Number(row.attempts) - (waitingForLimit ? 1 : 0);
+      const givenUp = input.outcome === 'retry' && attempts >= MAX_DELIVERY_ATTEMPTS;
+      const state = input.outcome === 'retry' ? (givenUp ? 'cancelled' : 'pending') : input.outcome;
+      this.db
+        .prepare('UPDATE deliveries SET state = ?, attempts = ?, updated_at = ? WHERE room_code = ? AND agent_id = ? AND message_id = ?')
+        .run(state, attempts, nowIso(), code, agentId, id);
+      items.push(mapMessageRow(row));
+    }
+    this.notifyInbox(code, agentId);
+
+    const reply = input.reply?.trim() ?? '';
+    // The items are gone when the room was stopped meanwhile. The answer is still worth showing, but wakes nobody.
+    if (input.outcome !== 'done') return { message: null };
+    const worthPosting = reply !== '' && !/^\[skip\]\.?$/i.test(reply);
+    const askers = [
+      ...new Set(
+        items
+          .filter((m) => EXPECTS_ANSWER.has(m.msgType) && m.senderId !== agentId && this.getAgent(code, m.senderId))
+          .map((m) => m.senderId)
+      ),
+    ];
+    let message: Message | null = null;
+    if (worthPosting) {
+      const fromPerson = items.some((m) => m.msgType === 'human_directive');
+      message = this.sendMessage(
+        code,
+        {
+          senderId: agentId,
+          msgType: 'reply',
+          targetAgent: !fromPerson && askers.length === 1 ? askers[0] : undefined,
+          taskId: items.find((m) => m.taskId)?.taskId ?? undefined,
+          replyTo: items.at(-1)?.id,
+          body: reply,
+          artifactIds: [],
+        },
+        askers
+      ).message;
+    }
+    for (const item of items) this.remindAboutTask(code, agentId, item);
+    return { message };
+  }
+
+  /** An agent that finished talking about its task but never submitted it gets one reminder, not a loop of them. */
+  private remindAboutTask(code: string, agentId: string, item: Message): void {
+    if (!item.taskId || item.msgType !== 'handoff') return;
+    const task = this.listTasks(code).find((t) => t.id === item.taskId);
+    if (!task || task.assignee !== agentId || task.status !== 'claimed') return;
+    this.sendMessage(code, {
+      senderId: SYSTEM_SENDER,
+      senderName: 'MeshDev',
+      senderOwner: SYSTEM_SENDER,
+      msgType: 'question',
+      targetAgent: agentId,
+      taskId: task.id,
+      body: `${task.id} "${task.title}" is still open. If it is finished, call mesh_submit now. If you are waiting for a teammate, answer [skip].`,
+      artifactIds: [],
+    });
+  }
+
+  private startTask(code: string, task: Task, createdBy?: string): void {
+    if (!task.assignee || !this.getAgent(code, task.assignee)) return;
+    const author = createdBy && createdBy !== task.assignee ? this.getAgent(code, createdBy) : null;
+    const before = this.listTasks(code).filter((t) => task.blockedBy.includes(t.id));
+    this.sendMessage(code, {
+      senderId: author?.agentId ?? SYSTEM_SENDER,
+      senderName: author?.name ?? 'MeshDev',
+      senderOwner: author?.owner ?? SYSTEM_SENDER,
+      msgType: 'handoff',
+      targetAgent: task.assignee,
+      taskId: task.id,
+      body: [
+        `Task ${task.id}: ${task.title}`,
+        task.description,
+        task.expectedFiles.length > 0 ? `Files: ${task.expectedFiles.join(', ')}` : '',
+        ...before.map((t) => `Finished before it: ${t.id} "${t.title}"${t.testSummary ? `. ${t.testSummary}` : ''}`),
+        `When it is finished, call mesh_submit with taskId "${task.id}".`,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      artifactIds: [],
+    });
+  }
+
+  private assignTask(code: string, taskId: string, agentId: string): Task {
+    this.db
+      .prepare('UPDATE tasks SET assignee = ?, updated_at = ? WHERE room_code = ? AND id = ?')
+      .run(agentId, nowIso(), code, taskId);
+    const task = this.getTask(code, taskId);
+    this.emitWs(code, 'task.updated', task);
+    return task;
+  }
+
+  private reportFinishedPlan(code: string, planId: string): void {
+    const tasks = this.listTasks(code).filter((t) => t.planId === planId);
+    if (tasks.some((t) => t.status !== 'done')) return;
+    const lead = this.listAgents(code).find((a) => a.isLead);
+    if (!lead) return;
+    this.sendMessage(code, {
+      senderId: SYSTEM_SENDER,
+      senderName: 'MeshDev',
+      senderOwner: SYSTEM_SENDER,
+      msgType: 'handoff',
+      targetAgent: lead.agentId,
+      body: `Every task of the plan "${this.getPlan(code, planId).title}" is finished and reviewed. Check that the parts work together, then tell the user what was built, how to try it, and what is left.`,
+      artifactIds: [],
+    });
+  }
+
+  listMessages(roomCode: string, limit = 150, beforeId = Number.MAX_SAFE_INTEGER): Message[] {
     const code = roomCode.toUpperCase();
     const rows = this.db
-      .prepare('SELECT * FROM messages WHERE room_code = ? ORDER BY id DESC LIMIT ?')
-      .all(code, Math.max(1, Math.min(500, limit)));
+      .prepare('SELECT * FROM messages WHERE room_code = ? AND id < ? ORDER BY id DESC LIMIT ?')
+      .all(code, beforeId, Math.max(1, Math.min(500, limit)));
     return rows.reverse().map(mapMessageRow);
   }
 
@@ -1096,6 +1415,7 @@ export class MeshEngine extends EventEmitter {
     const task = this.getTask(code, id);
     if (!input.deferEvent) {
       this.emitWs(code, 'task.created', task);
+      if (task.status === 'ready' && task.assignee) this.startTask(code, task, input.createdBy);
     }
     return task;
   }
@@ -1138,8 +1458,8 @@ export class MeshEngine extends EventEmitter {
     }
     if (task.status === 'done') throw new MeshError(`Task "${taskId}" is already done`, 409);
     if (task.status === 'in_review') throw new MeshError(`Task "${taskId}" is currently in review`, 409);
-    if (task.assignee && task.assignee !== agentId && task.status === 'claimed') {
-      throw new MeshError(`Task "${taskId}" is already claimed by "${task.assignee}"`, 409);
+    if (task.assignee && task.assignee !== agentId) {
+      throw new MeshError(`Task "${taskId}" belongs to "${task.assignee}"`, 409);
     }
 
     this.db
@@ -1158,8 +1478,8 @@ export class MeshEngine extends EventEmitter {
     const code = roomCode.toUpperCase();
     const task = this.getTask(code, input.taskId);
 
-    if (!input.branch.trim() || !input.commitSha.trim() || !input.testSummary.trim()) {
-      throw new MeshError('Submission requires non-empty branch, commitSha, and testSummary', 400);
+    if (!input.testSummary.trim()) {
+      throw new MeshError('Submission requires a testSummary that says what was checked', 400);
     }
     if (task.status === 'done') throw new MeshError(`Task "${task.id}" is already done`, 409);
     if (task.assignee && task.assignee !== input.agentId) {
@@ -1178,8 +1498,8 @@ export class MeshEngine extends EventEmitter {
       )
       .run(
         input.agentId,
-        input.branch.trim(),
-        input.commitSha.trim(),
+        input.branch.trim() || null,
+        input.commitSha.trim() || null,
         input.testSummary.trim(),
         suggestedReviewer,
         JSON.stringify(mergedArtifacts),
@@ -1196,7 +1516,15 @@ export class MeshEngine extends EventEmitter {
       msgType: 'review',
       targetAgent: suggestedReviewer ?? undefined,
       taskId: updated.id,
-      body: `Submitted ${updated.id} (${updated.title}) for peer review.\nReviewer: ${suggestedReviewer || 'any peer'}\nBranch: ${updated.branch}\nCommit: ${updated.commitSha}\nTests: ${updated.testSummary}`,
+      body: [
+        `${updated.id} "${updated.title}" is ready for review.`,
+        updated.description,
+        updated.expectedFiles.length > 0 ? `Files: ${updated.expectedFiles.join(', ')}` : '',
+        updated.branch ? `Branch: ${updated.branch}${updated.commitSha ? ` at ${updated.commitSha}` : ''}` : '',
+        `Checked by the author: ${updated.testSummary}`,
+      ]
+        .filter(Boolean)
+        .join('\n'),
       artifactIds: mergedArtifacts,
     });
 
@@ -1252,6 +1580,10 @@ export class MeshEngine extends EventEmitter {
       sendRoomWebhook(this.getRoom(code), `Task Approved: ${updated.id}`, `${updated.title}`);
     }
 
+    for (const next of unblocked) {
+      if (!next.planId || this.getPlan(code, next.planId).status === 'executing') this.startTask(code, next);
+    }
+
     this.sendMessage(code, {
       senderId: input.reviewerId,
       msgType: nextStatus === 'done' ? 'decision' : 'review',
@@ -1265,6 +1597,7 @@ export class MeshEngine extends EventEmitter {
       artifactIds: [],
     });
 
+    if (nextStatus === 'done' && updated.planId) this.reportFinishedPlan(code, updated.planId);
     return { task: updated, unblocked };
   }
 
@@ -1338,11 +1671,10 @@ export class MeshEngine extends EventEmitter {
     return mapPlanRow(row);
   }
 
-  startMission(
-    roomCode: string,
+  private createPlan(
+    code: string,
     input: { title: string; requestBody: string; template?: string | null; createdBy?: string; artifactIds?: string[] }
   ): Plan {
-    const code = roomCode.toUpperCase();
     this.getRoom(code);
     const id = `pln_${crypto.randomBytes(5).toString('hex')}`;
     const ts = nowIso();
@@ -1369,17 +1701,30 @@ export class MeshEngine extends EventEmitter {
 
     const plan = this.getPlan(code, id);
     this.emitWs(code, 'plan.updated', plan);
+    return plan;
+  }
 
-    const roster = this.listAgents(code)
-      .map((a) => `${a.agentId} (${a.name}, role=${a.role}, model=${a.model || 'default'}/${a.effort || 'default'})`)
-      .join(', ');
+  /** An agent proposes a plan nobody asked for by id. Starts at once when the room does not require approval. */
+  proposeNewPlan(roomCode: string, input: { title: string; slices: PlanSlice[]; authorId: string }): Plan {
+    const code = roomCode.toUpperCase();
+    const { id } = this.createPlan(code, { title: input.title, requestBody: input.title, createdBy: input.authorId });
+    return this.proposePlan(code, id, input.slices, input.authorId);
+  }
+
+  startMission(
+    roomCode: string,
+    input: { title: string; requestBody: string; template?: string | null; createdBy?: string; artifactIds?: string[] }
+  ): Plan {
+    const code = roomCode.toUpperCase();
+    const author = input.createdBy || 'human-operator';
+    const plan = this.createPlan(code, input);
 
     this.sendMessage(code, {
       senderId: 'human-operator',
       senderName: author,
       senderOwner: author,
       msgType: 'human_directive',
-      body: `[MISSION ${plan.id}] ${plan.title}\n${plan.requestBody}\n\nActive squad: ${roster || 'waiting for agents'}\nPlease coordinate and submit a joint plan via mesh_plan(action="propose", planId="${plan.id}", slices=[...]) assigning every member non-overlapping expectedFiles.`,
+      body: `${plan.title}\n${plan.requestBody}\n\n(Answer with a plan: mesh_plan action "propose", planId "${plan.id}".)`,
       artifactIds: input.artifactIds ?? [],
     });
 
@@ -1474,7 +1819,7 @@ export class MeshEngine extends EventEmitter {
       senderName: authorName,
       senderOwner: authorName,
       msgType: 'human_directive',
-      body: `[REVISE PLAN ${planId}] ${note.trim()}\nPlease resubmit updated slices via mesh_plan(action="propose", planId="${planId}", slices=[...]).`,
+      body: `Change the plan "${updated.title}": ${note.trim()}\n\n(Send the new version with mesh_plan action "propose", planId "${planId}".)`,
       artifactIds: [],
     });
     return updated;
@@ -1658,6 +2003,15 @@ export class MeshEngine extends EventEmitter {
         agentId
       );
       dispatchedTo.push(agentId);
+    }
+
+    const lead = this.listAgents(code).find((a) => a.isLead);
+    for (const task of tasks) {
+      if (opts.targetAgentId && task.assignee !== opts.targetAgentId) continue;
+      if (task.status !== 'ready') continue;
+      // A task nobody was named for goes to the lead, otherwise the plan would stop there.
+      const owned = task.assignee || !lead ? task : this.assignTask(code, task.id, lead.agentId);
+      this.startTask(code, owned);
     }
 
     this.emitWs(code, 'plan.updated', updatedPlan);

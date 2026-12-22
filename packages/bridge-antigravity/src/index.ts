@@ -5,6 +5,7 @@ import WebSocket from 'ws';
 import {
   MESH_TOOLS,
   formatPeerEnvelope,
+  type InboxClaim,
   type Message,
   type WsEvent,
 } from '@meshdev/protocol';
@@ -86,19 +87,47 @@ function waitForEvent(timeoutSeconds: number): Promise<WsEvent | null> {
   });
 }
 
-function isRelevantEvent(ev: WsEvent): boolean {
-  if (ev.type === 'peer.wake' || ev.type === 'human.directive') {
-    const msg = ev.payload as Message;
-    if (msg.senderId === AGENT_ID) return false;
-    return !ev.targetAgent || ev.targetAgent === AGENT_ID;
+/** Takes a seat in the room, so messages wait for this agent even while the editor is closed. */
+async function joinRoom(profile: Record<string, unknown> = {}): Promise<unknown> {
+  const res = (await hubFetch(`/api/rooms/${encodeURIComponent(ROOM_CODE)}/agents/join`, {
+    method: 'POST',
+    body: JSON.stringify({ ...profile, agentId: AGENT_ID, name: AGENT_NAME, runtime: 'antigravity', owner: OWNER }),
+  })) as { agent?: unknown; agentToken?: string };
+  if (res.agentToken) agentToken = res.agentToken;
+  return res.agent ?? res;
+}
+
+let draining = false;
+
+/** Hands every waiting message to the editor and marks it as received. */
+async function drainInbox(): Promise<void> {
+  if (draining) return;
+  draining = true;
+  const inbox = `/api/rooms/${encodeURIComponent(ROOM_CODE)}/agents/${encodeURIComponent(AGENT_ID)}/inbox`;
+  try {
+    for (;;) {
+      const claim = (await hubFetch(`${inbox}/claim`, { method: 'POST', body: '{}' })) as InboxClaim;
+      if (claim.items.length === 0) break;
+      for (const message of claim.items) {
+        enqueueWakeEvent({
+          type: message.msgType === 'human_directive' ? 'human.directive' : 'peer.wake',
+          roomCode: ROOM_CODE,
+          timestamp: message.createdAt,
+          payload: message,
+        });
+      }
+      await hubFetch(`${inbox}/done`, {
+        method: 'POST',
+        body: JSON.stringify({ messageIds: claim.items.map((m) => m.id) }),
+      });
+    }
+  } finally {
+    draining = false;
   }
-  if (ev.type === 'plan.execute') {
-    return !ev.targetAgent || ev.targetAgent === AGENT_ID;
-  }
-  if (ev.type === 'task.unblocked' || ev.type === 'ready.requested' || ev.type === 'room.emergency_stop') {
-    return true;
-  }
-  return false;
+}
+
+function reportError(err: unknown): void {
+  process.stderr.write(`[meshdev-agy] ${err instanceof Error ? err.message : String(err)}\n`);
 }
 
 const server = new Server(
@@ -122,28 +151,10 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
   try {
     switch (name) {
       case 'mesh_join': {
-        const res = (await hubFetch(`/api/rooms/${r}/agents/join`, {
-          method: 'POST',
-          body: JSON.stringify({
-            role: args.role,
-            capabilities: args.capabilities,
-            color: args.color,
-            model: args.model,
-            effort: args.effort,
-            activity: args.activity,
-            gitBranch: args.gitBranch,
-            gitCommit: args.gitCommit,
-            agentId: AGENT_ID,
-            name: AGENT_NAME,
-            runtime: 'antigravity',
-            owner: OWNER,
-          }),
-        })) as { agent?: unknown; agentToken?: string };
-        if (res?.agentToken) {
-          agentToken = res.agentToken;
-        }
+        const { role, capabilities, color, model, effort, activity, gitBranch, gitCommit } = args;
+        const joined = await joinRoom({ role, capabilities, color, model, effort, activity, gitBranch, gitCommit });
         const snap = await hubFetch(`/api/rooms/${r}`);
-        return textResult({ joined: res.agent ?? res, snapshot: snap });
+        return textResult({ joined, snapshot: snap });
       }
 
       case 'mesh_send': {
@@ -169,6 +180,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
 
       case 'mesh_wait': {
         const timeoutSeconds = Number(args.timeoutSeconds ?? 60);
+        await drainInbox();
         const event = await waitForEvent(timeoutSeconds);
         if (!event) return textResult({ timedOut: true, event: null });
         if (event.type === 'peer.wake' || event.type === 'human.directive') {
@@ -202,6 +214,10 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
                 title: args.title,
                 description: args.description,
                 blockedBy: args.blockedBy ?? [],
+                expectedFiles: args.expectedFiles ?? [],
+                assignee: args.assignee,
+                assignedModel: args.assignedModel,
+                assignedEffort: args.assignedEffort,
                 createdBy: AGENT_ID,
               }),
             })
@@ -310,9 +326,9 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         const planId = encodeURIComponent(String(args.planId ?? ''));
         if (action === 'propose') {
           return textResult(
-            await hubFetch(`/api/rooms/${r}/plans/${planId}/propose`, {
+            await hubFetch(`/api/rooms/${r}/plans${args.planId ? `/${planId}` : ''}/propose`, {
               method: 'POST',
-              body: JSON.stringify({ slices: args.slices ?? [], authorId: AGENT_ID }),
+              body: JSON.stringify({ title: args.title, slices: args.slices ?? [], authorId: AGENT_ID }),
             })
           );
         }
@@ -383,7 +399,10 @@ function connectHubWs() {
     } catch {
       return;
     }
-    if (isRelevantEvent(ev)) {
+    if (ev.type === 'inbox.updated' && (ev.payload as { agentId: string }).agentId === AGENT_ID) {
+      // Messages stay safe in the hub until someone here asks for them.
+      if (waiters.length > 0) void drainInbox().catch(reportError);
+    } else if (ev.type === 'ready.requested' || ev.type === 'room.emergency_stop') {
       enqueueWakeEvent(ev);
     }
   });
@@ -402,6 +421,8 @@ async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
   if (ROOM_CODE && ROOM_TOKEN) {
+    // Joining fails while the hub is off or the seat is taken. The socket keeps trying and mesh_join still works.
+    await joinRoom().catch(reportError);
     connectHubWs();
   } else {
     process.stderr.write('[meshdev-agy] Warning: MESHDEV_ROOM or MESHDEV_TOKEN not set; WS listener disabled.\n');

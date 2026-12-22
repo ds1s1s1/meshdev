@@ -20,7 +20,18 @@ import {
 import { sanitizeRoomForClient, type AuthContext, type MeshEngine } from './engine.js';
 
 function textResult(data: unknown) {
-  return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
+  return { content: [{ type: 'text' as const, text: JSON.stringify(data) }] };
+}
+
+/** The runner joins the room and delivers messages itself. */
+const RUNNER_HANDLES: ReadonlySet<string> = new Set(['mesh_join', 'mesh_wait']);
+const IDENTITY_FIELDS = ['agentId', 'senderId', 'reviewerId'] as const;
+
+function withoutIdentity(schema: Record<string, unknown>): Record<string, unknown> {
+  const properties = { ...(schema.properties as Record<string, unknown>) };
+  for (const field of IDENTITY_FIELDS) delete properties[field];
+  const required = ((schema.required as string[] | undefined) ?? []).filter((f) => f in properties);
+  return { ...schema, properties, required };
 }
 
 function errorResult(message: string) {
@@ -54,12 +65,8 @@ function waitForAgentEvent(
     const onEvent = (ev: WsEvent) => {
       if (ev.roomCode !== roomCode) return;
       if (ev.type === 'peer.wake' || ev.type === 'human.directive') {
-        const msg = ev.payload as Message;
-        if (msg.senderId === agentId) return;
-        if (!ev.targetAgent || ev.targetAgent === agentId) finish(ev);
-      } else if (ev.type === 'plan.execute') {
-        if (!ev.targetAgent || ev.targetAgent === agentId) finish(ev);
-      } else if (ev.type === 'task.unblocked' || ev.type === 'ready.requested' || ev.type === 'room.emergency_stop') {
+        if ((ev.payload as Message).recipients.includes(agentId)) finish(ev);
+      } else if (ev.type === 'ready.requested' || ev.type === 'room.emergency_stop') {
         finish(ev);
       }
     };
@@ -86,22 +93,26 @@ export function createHubMcpServer(
       throw new Error(`Forbidden: ${field} "${claimedAgentId}" does not match authenticated agent "${auth.agentId}"`);
     }
   };
+  const boundId = auth.role === 'agent' ? auth.agentId : null;
+  const managed = boundId !== null && engine.isManagedAgent(code, boundId);
   const server = new Server(
     { name: 'meshdev-hub', version: '0.2.0' },
     { capabilities: { tools: {} } }
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: MESH_TOOLS.map((t) => ({
+    tools: MESH_TOOLS.filter((t) => !managed || !RUNNER_HANDLES.has(t.name)).map((t) => ({
       name: t.name,
       description: t.description,
-      inputSchema: t.inputSchema,
+      inputSchema: boundId ? withoutIdentity(t.inputSchema) : t.inputSchema,
     })),
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const { name, arguments: rawArgs } = req.params;
-    const args = (rawArgs ?? {}) as Record<string, unknown>;
+    const args = { ...(rawArgs ?? {}) } as Record<string, unknown>;
+    // The token already says who is calling, so an agent does not have to.
+    if (boundId) for (const field of IDENTITY_FIELDS) args[field] ??= boundId;
 
     try {
       switch (name) {
@@ -129,15 +140,36 @@ export function createHubMcpServer(
           }
           if (parsed.msgType !== 'human_directive') assertActor(parsed.senderId, 'senderId');
           const sent = engine.sendMessage(code, parsed);
+          if (managed) {
+            const { recipients } = sent.message;
+            return textResult({
+              sent: true,
+              deliveredTo: recipients,
+              ...(recipients.length > 0 && !sent.wakeEmitted
+                ? { note: 'Held: the room is paused or agents reached their replies limit. It is delivered when a person continues.' }
+                : {}),
+            });
+          }
           return textResult({ ...sent, room: sanitizeRoomForClient(sent.room) });
         }
 
         case 'mesh_wait': {
           const parsed = MeshWaitInputSchema.parse(args);
+          assertActor(parsed.agentId);
+          const takeWaiting = () => {
+            const claim = engine.claimInbox(code, parsed.agentId);
+            if (!claim.prompt) return null;
+            engine.finishInbox(code, parsed.agentId, { messageIds: claim.items.map((m) => m.id), outcome: 'done' });
+            return textResult({ timedOut: false, event: null, messages: claim.items, prompt: claim.prompt });
+          };
+          const waiting = takeWaiting();
+          if (waiting) return waiting;
           const event = await waitForAgentEvent(engine, code, parsed.agentId, parsed.timeoutSeconds, abortSignal);
           if (!event) return textResult({ timedOut: true, event: null });
           if (event.type === 'peer.wake' || event.type === 'human.directive') {
             const msg = event.payload as Message;
+            engine.claimInbox(code, parsed.agentId);
+            engine.finishInbox(code, parsed.agentId, { messageIds: [msg.id], outcome: 'done' });
             return textResult({
               timedOut: false,
               event,
@@ -166,6 +198,7 @@ export function createHubMcpServer(
                 description: parsed.description,
                 blockedBy: parsed.blockedBy,
                 expectedFiles: parsed.expectedFiles,
+                assignee: parsed.assignee,
                 assignedModel: parsed.assignedModel,
                 assignedEffort: parsed.assignedEffort,
                 createdBy: auth.role === 'agent' ? auth.agentId! : parsed.agentId,
@@ -248,19 +281,21 @@ export function createHubMcpServer(
         case 'mesh_plan': {
           const parsed = MeshPlanInputSchema.parse(args);
           if (parsed.action === 'list') return textResult({ plans: engine.listPlans(code) });
-          if (!parsed.planId) return errorResult('planId is required');
           if (parsed.action === 'propose') {
-            if (!parsed.slices) return errorResult('slices array is required for action=propose');
+            if (!parsed.slices?.length) return errorResult('slices array is required for action=propose');
             if (auth.role !== 'operator') assertActor(parsed.agentId ?? '');
-            return textResult({
-              plan: engine.proposePlan(
-                code,
-                parsed.planId,
-                parsed.slices,
-                auth.role === 'agent' ? auth.agentId! : (parsed.agentId ?? 'squad')
-              ),
-            });
+            const authorId = boundId ?? parsed.agentId ?? 'squad';
+            if (!parsed.planId && !parsed.title) return errorResult('title is required for a new plan');
+            const plan = parsed.planId
+              ? engine.proposePlan(code, parsed.planId, parsed.slices, authorId)
+              : engine.proposeNewPlan(code, { title: parsed.title!, slices: parsed.slices, authorId });
+            if (engine.getRoom(code).humanGates.beforeExecute) {
+              return textResult({ plan, next: 'Waiting for the user to approve. End your turn.' });
+            }
+            engine.approvePlan(code, plan.id, { authorName: 'MeshDev' });
+            return textResult({ ...engine.executePlan(code, plan.id), next: 'Started. Tasks reach their owners by themselves.' });
           }
+          if (!parsed.planId) return errorResult('planId is required');
           if (!parsed.agentId) return errorResult('agentId is required for action=signoff');
           assertActor(parsed.agentId);
           return textResult({

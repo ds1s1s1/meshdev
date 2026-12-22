@@ -7,6 +7,8 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   AgentRoleSchema,
+  AgentStreamInputSchema,
+  InboxDoneInputSchema,
   HumanGatesSchema,
   MeshGitSyncInputSchema,
   MeshJoinInputSchema,
@@ -271,6 +273,7 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
 
   const db = openMeshDatabase(dbPath);
   const engine = new MeshEngine(db);
+  engine.markAllAgentsOffline();
   const wsClients = new Set<WsClientMeta>();
   const wsTickets = new Map<string, WsTicket>();
 
@@ -305,6 +308,8 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
     for (const client of wsClients) {
       if (client.ws.readyState !== WebSocket.OPEN) continue;
       if (client.roomCode !== event.roomCode) continue;
+      // Live typing is for people watching. Runners would only throw it away.
+      if (event.type === 'agent.stream' && client.role === 'agent') continue;
       if (client.ws.bufferedAmount > 4 * 1024 * 1024) {
         client.ws.terminate();
         wsClients.delete(client);
@@ -467,6 +472,26 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
           return;
         }
 
+        const agentTurnMatch = /^\/agents\/([^/]+)\/(inbox\/claim|inbox\/done|stream|briefing)$/.exec(subPath);
+        if (agentTurnMatch && req.method === (agentTurnMatch[2] === 'briefing' ? 'GET' : 'POST')) {
+          const [, agentId, action] = agentTurnMatch;
+          requireBoundAgentOrOperator(auth, agentId);
+          if (action === 'briefing') {
+            sendJson(res, 200, { briefing: engine.getBriefing(roomCode, agentId) });
+          } else if (action === 'inbox/claim') {
+            const body = z
+              .object({ recover: z.boolean().optional(), fresh: z.boolean().optional() })
+              .parse(await readJsonBody(req));
+            sendJson(res, 200, engine.claimInbox(roomCode, agentId, body));
+          } else if (action === 'inbox/done') {
+            sendJson(res, 200, engine.finishInbox(roomCode, agentId, InboxDoneInputSchema.parse(await readJsonBody(req))));
+          } else {
+            engine.streamTurn(roomCode, agentId, AgentStreamInputSchema.parse(await readJsonBody(req)));
+            sendJson(res, 200, { ok: true });
+          }
+          return;
+        }
+
         const agentReassignMatch = /^\/agents\/([^/]+)\/reassign$/.exec(subPath);
         if (agentReassignMatch && req.method === 'POST') {
           requireOperator(auth, 'reassigning agent work');
@@ -494,12 +519,27 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
         if (subPath === '/messages' && req.method === 'POST') {
           const body = MeshSendInputSchema.parse(await readJsonBody(req));
           if (body.msgType === 'human_directive') {
-            requireOperator(auth, 'sending human_directive messages');
+            // A guest may speak as a person, but never under the owner's name, and an agent never can.
+            const guestName = auth.role === 'join' ? /^human:(.{1,58})$/.exec(body.senderId)?.[1] : undefined;
+            if (guestName) {
+              body.senderOwner = 'guest';
+              body.senderName = body.senderName ?? guestName;
+            } else {
+              requireOperator(auth, 'sending human_directive messages');
+              if (body.senderOwner === 'guest') body.senderOwner = 'human';
+            }
           } else {
             requireBoundAgentOrOperator(auth, body.senderId, 'senderId');
           }
           const sent = engine.sendMessage(roomCode, body);
           sendJson(res, 201, { ...sent, room: sanitizeRoomForClient(sent.room) });
+          return;
+        }
+
+        if (subPath === '/messages' && req.method === 'GET') {
+          const before = Number(reqUrl.searchParams.get('before')) || undefined;
+          const limit = Number(reqUrl.searchParams.get('limit')) || undefined;
+          sendJson(res, 200, { messages: engine.listMessages(roomCode, limit, before) });
           return;
         }
 
@@ -510,6 +550,19 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
         }
 
         // --- Plans & Missions ---
+        if (subPath === '/plans/propose' && req.method === 'POST') {
+          const body = z
+            .object({
+              title: z.string().min(1).max(160),
+              slices: z.array(PlanSliceSchema).min(1).max(40),
+              authorId: z.string().min(1).max(64),
+            })
+            .parse(await readJsonBody(req));
+          requireBoundAgentOrOperator(auth, body.authorId, 'authorId');
+          sendJson(res, 201, { plan: engine.proposeNewPlan(roomCode, body) });
+          return;
+        }
+
         if (subPath === '/plans' && req.method === 'GET') {
           sendJson(res, 200, { plans: engine.listPlans(roomCode) });
           return;
@@ -849,6 +902,7 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
               webhookUrl: z.string().max(500).nullable().optional(),
               webhookType: WebhookTypeSchema.optional(),
               telegramChatId: z.string().max(64).nullable().optional(),
+              turnBudget: z.number().int().min(1).max(500).optional(),
             })
             .parse(await readJsonBody(req));
           const patch = {

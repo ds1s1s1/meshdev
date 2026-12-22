@@ -176,6 +176,17 @@ export function openMeshDatabase(dbPath: string): DatabaseSync {
       FOREIGN KEY (room_code) REFERENCES rooms(code) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS deliveries (
+      room_code TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      message_id INTEGER NOT NULL,
+      state TEXT NOT NULL DEFAULT 'pending',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (room_code, agent_id, message_id),
+      FOREIGN KEY (room_code) REFERENCES rooms(code) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_messages_room ON messages(room_code, id);
     CREATE INDEX IF NOT EXISTS idx_locks_room ON file_locks(room_code, expires_at);
     CREATE INDEX IF NOT EXISTS idx_artifacts_room ON artifacts(room_code, created_at);
@@ -210,6 +221,9 @@ export function openMeshDatabase(dbPath: string): DatabaseSync {
 
   ensureColumn(db, 'messages', 'model', 'model TEXT');
   ensureColumn(db, 'messages', 'effort', 'effort TEXT');
+  ensureColumn(db, 'messages', 'reply_to', 'reply_to INTEGER');
+  ensureColumn(db, 'messages', 'recipients_json', "recipients_json TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'agents', 'last_seen_message_id', 'last_seen_message_id INTEGER NOT NULL DEFAULT 0');
 
   ensureColumn(db, 'tasks', 'expected_files_json', "expected_files_json TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'tasks', 'assigned_model', 'assigned_model TEXT');
