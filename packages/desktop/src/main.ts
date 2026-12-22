@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, Menu, protocol, safeStorage, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, Menu, nativeTheme, protocol, safeStorage, session, shell, Tray } from 'electron';
 import { registerHandlers } from './handlers.js';
 import type { Emit } from './ipc.js';
 import { say, setLang } from './messages.js';
@@ -84,11 +84,11 @@ function createWindow(): BrowserWindow {
   const created = new BrowserWindow({
     width: 1400,
     height: 880,
-    minWidth: 1020,
-    minHeight: 680,
+    minWidth: 900,
+    minHeight: 600,
     frame: false,
     show: false,
-    backgroundColor: '#0E1013',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#14161A' : '#FFFFFF',
     icon: iconFile,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -197,7 +197,10 @@ async function start(): Promise<void> {
       console.error('[meshdev] could not update the editor bridges:', err);
     }
   }
-  await win.loadURL(PAGE);
+  // A reload while the page is still opening aborts the first load. The second one goes on.
+  await win.loadURL(PAGE).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== 'ERR_ABORTED') throw err;
+  });
   if (store.setAside) {
     void dialog.showMessageBox(win, {
       type: 'warning',

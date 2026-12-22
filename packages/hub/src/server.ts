@@ -503,8 +503,9 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
 
         const agentDelMatch = /^\/agents\/([^/]+)$/.exec(subPath);
         if (agentDelMatch && req.method === 'DELETE') {
-          requireOperator(auth, 'removing an agent');
           const agentId = agentDelMatch[1];
+          // An agent may give up its own seat.
+          requireBoundAgentOrOperator(auth, agentId);
           sendJson(res, 200, { removed: engine.kickAgent(roomCode, agentId) });
           return;
         }

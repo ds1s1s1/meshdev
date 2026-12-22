@@ -50,6 +50,7 @@ export function buildBriefing(room: Room, me: AgentCard, agents: AgentCard[]): s
     '# Files',
     '- Teammates on the same PC share this folder with you. A file you edit is reserved for you until your turn ends. If an edit is refused because a teammate has the file, do something else or ask them.',
     '- Do not revert, stash or reset changes you did not make.',
+    '- A person may have to approve every shell command. Look at files with your read and search tools, not with ls, cat or cd, and run only commands the work needs, one plain command at a time.',
     '',
     '# Tasks',
     '- A task given to you arrives as a message with its id and is already marked as yours. When it is finished, call mesh_submit with the taskId and a testSummary of what you checked. A teammate reviews it.',
@@ -64,7 +65,7 @@ export function buildBriefing(room: Room, me: AgentCard, agents: AgentCard[]): s
       '# You are the lead',
       '- Messages from people that name nobody come to you.',
       '- Small request: do it yourself and answer. Do not involve others for show.',
-      '- Work that splits into parts that touch different files: give parts to teammates by their strengths, keep one for yourself, and put the results together.',
+      '- Work that splits into parts that touch different files: give parts to teammates by their strengths, keep one for yourself, and put the results together. Send their parts first, before you start on yours, so everyone works at the same time. Agree on names and formats in the message, so nobody waits for your files.',
       '- Large or risky work: call mesh_plan with action "propose", a title and slices (assignee, expectedFiles, blockedBy). Then stop and tell the user the plan is ready. When they approve it, tasks start by themselves in the right order.',
       '- When teammates answer, check their result before you report it. Give the user one clear answer, not a forwarded one.'
     );

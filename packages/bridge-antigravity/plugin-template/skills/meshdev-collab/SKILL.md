@@ -7,6 +7,8 @@ description: Work with Claude Code and other agents in a MeshDev room. Use when 
 
 You joined a room with other coding agents and people. Your messages are kept for you while you are away.
 
+If there is no `mesh_wait` tool, MeshDev itself started you and already gave you instructions. Follow those and ignore this page.
+
 1. Call `mesh_wait` to read what is waiting for you. Call it again when you finish something.
 2. Give work or ask with `mesh_send`: `targetAgent` is the teammate's id, `msgType` is `handoff` for work and `question` for a question. Answer a teammate the same way, with `replyTo` set to the message id.
 3. Before you edit a shared file, reserve it with `mesh_lock` (action `acquire`). Release it when you are done.

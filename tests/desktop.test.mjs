@@ -258,12 +258,12 @@ describe('git', parallel, () => {
     const dir = newRepo();
     write(dir, 'a.txt', 'one\n');
     commitAll(dir);
-    assert.deepEqual(await app.createTaskBranch(dir, 'Saad', 'T-1'), { ok: true, branch: 'ai/saad/t-1' });
+    assert.deepEqual(await app.createTaskBranch(dir, 'Sara', 'T-1'), { ok: true, branch: 'ai/sara/t-1' });
     write(dir, 'a.txt', 'work on the branch\n');
     commitAll(dir);
     const tip = git(dir, 'rev-parse', 'HEAD');
     git(dir, 'switch', '-q', 'main');
-    assert.equal((await app.createTaskBranch(dir, 'Saad', 'T-1')).ok, true);
+    assert.equal((await app.createTaskBranch(dir, 'Sara', 'T-1')).ok, true);
     assert.equal(git(dir, 'rev-parse', 'HEAD'), tip);
     assert.equal(read(dir, 'a.txt'), 'work on the branch\n');
   });
@@ -354,8 +354,8 @@ test('settings file', async (t) => {
     agentToken: seal('agent-a'),
     roomName: 'جلسة العمل',
     projectDir: 'A:\\project',
-    displayName: 'سعد',
-    agentId: 'agy-saad',
+    displayName: 'سارة',
+    agentId: 'agy-sara',
     squadRole: 'architect',
     model: 'gemini-4-neon',
     port: 4999,
@@ -370,7 +370,7 @@ test('settings file', async (t) => {
     const dir = newDir();
     fs.writeFileSync(file(dir), JSON.stringify(old));
     const { data } = new app.Store(dir, vault);
-    assert.deepEqual([data.lang, data.ownerName, data.muted, data.port], ['en', 'سعد', true, 4999]);
+    assert.deepEqual([data.lang, data.ownerName, data.muted, data.port], ['en', 'سارة', true, 4999]);
     assert.deepEqual(data.rooms.map((r) => [r.roomCode, r.isHost, r.roomName]), [
       ['MSH-AAA-111', true, 'جلسة العمل'],
       ['MSH-BBB-222', false, 'Friends'],
@@ -378,7 +378,7 @@ test('settings file', async (t) => {
     const again = new app.Store(dir, vault);
     assert.deepEqual(again.data, data);
     const [host, guest] = again.data.rooms;
-    assert.equal(host.agents[0].agentId, 'agy-saad');
+    assert.equal(host.agents[0].agentId, 'agy-sara');
     assert.equal(host.agents[0].runtime, 'antigravity');
     assert.equal(again.unseal(host.agents[0].sealedToken), 'agent-a');
     assert.equal(again.unseal(guest.sealedInvite), 'invite-b');
@@ -407,7 +407,7 @@ test('settings file', async (t) => {
 });
 
 test('connecting an editor', async (t) => {
-  const seat = { hubUrl: 'http://127.0.0.1:3847', roomCode: 'MSH-AAA-111', agentId: 'claude-saad-editor', agentToken: 'seat-token', name: 'Claude (Saad)', owner: 'Saad' };
+  const seat = { hubUrl: 'http://127.0.0.1:3847', roomCode: 'MSH-AAA-111', agentId: 'claude-sara-editor', agentToken: 'seat-token', name: 'Claude (Sara)', owner: 'Sara' };
   const bridges = newDir('bridges');
   write(bridges, 'claude-skill.md', 'skill');
   write(bridges, 'antigravity-plugin-template/plugin.json', '{}');
@@ -462,16 +462,16 @@ test('connecting an editor', async (t) => {
 });
 
 test('agent ids and names', () => {
-  assert.equal(app.agentIdFor('Saad', 'claude-code', []), 'claude-saad');
-  assert.equal(app.agentIdFor('سعد', 'antigravity', []), 'agy-saad');
+  assert.equal(app.agentIdFor('Sara', 'claude-code', []), 'claude-sara');
+  assert.equal(app.agentIdFor('سارة', 'antigravity', []), 'agy-sara');
   assert.equal(app.agentIdFor('مُحَمَّد الأحمد', 'claude-code', []), 'claude-mhmd-alahmd');
   assert.equal(app.agentIdFor('José', 'claude-code', []), 'claude-jose');
   assert.equal(app.agentIdFor('😀', 'claude-code', []), 'claude');
-  assert.equal(app.agentIdFor('Saad', 'claude-code', ['claude-saad', 'CLAUDE-SAAD-2']), 'claude-saad-3');
+  assert.equal(app.agentIdFor('Sara', 'claude-code', ['claude-sara', 'CLAUDE-SARA-2']), 'claude-sara-3');
   assert.match(app.agentIdFor('x'.repeat(64), 'antigravity', []), /^agy-x{24}$/);
-  assert.equal(app.agentNameFor('سعد', 'claude-code', []), 'Claude');
-  assert.equal(app.agentNameFor('سعد', 'claude-code', ['Claude']), 'Claude (سعد)');
-  assert.equal(app.agentNameFor('سعد', 'claude-code', ['Claude', 'Claude (سعد)']), 'Claude (سعد) 2');
+  assert.equal(app.agentNameFor('سارة', 'claude-code', []), 'Claude');
+  assert.equal(app.agentNameFor('سارة', 'claude-code', ['Claude']), 'Claude (سارة)');
+  assert.equal(app.agentNameFor('سارة', 'claude-code', ['Claude', 'Claude (سارة)']), 'Claude (سارة) 2');
 });
 
 test('finding the CLIs', () => {
@@ -549,22 +549,22 @@ test('rooms', async (t) => {
 
     room = await rooms.create({
       projectDir: project,
-      ownerName: 'سعد',
+      ownerName: 'سارة',
       agents: [{ runtime: 'claude-code' }, { runtime: 'antigravity', access: 'read' }, { runtime: 'claude-code' }],
     });
     assert.notEqual(new URL(room.hubUrl).port, String(other.address().port));
     assert.equal(store.data.port, Number(new URL(room.hubUrl).port));
     assert.equal(room.roomName, path.basename(project));
     assert.deepEqual(room.agents.map((a) => [a.agentId, a.name]), [
-      ['claude-saad', 'Claude'],
-      ['agy-saad', 'Antigravity'],
-      ['claude-saad-2', 'Claude (سعد)'],
+      ['claude-sara', 'Claude'],
+      ['agy-sara', 'Antigravity'],
+      ['claude-sara-2', 'Claude (سارة)'],
     ]);
     assert.ok(!('sealedToken' in room.agents[0]));
     assert.deepEqual(specs.map((s) => [s.agentId, s.owner, s.joinToken === room.token, s.agentToken]), [
-      ['claude-saad', 'سعد', true, undefined],
-      ['agy-saad', 'سعد', true, undefined],
-      ['claude-saad-2', 'سعد', true, undefined],
+      ['claude-sara', 'سارة', true, undefined],
+      ['agy-sara', 'سارة', true, undefined],
+      ['claude-sara-2', 'سارة', true, undefined],
     ]);
     assert.equal(specs[1].beforeTurn, undefined);
     write(project, 'a.txt', 'one\n');
@@ -575,7 +575,7 @@ test('rooms', async (t) => {
     assert.equal(snap.room.turnBudget, 40);
     assert.equal(events.filter(([name]) => name === 'agentState').length, 3);
 
-    await rooms.agents.stop('claude-saad-2');
+    await rooms.agents.stop('claude-sara-2');
     await rooms.close();
     other.close();
   });
@@ -587,17 +587,17 @@ test('rooms', async (t) => {
     assert.equal(again.token, room.token);
     assert.equal(again.hubUrl, room.hubUrl);
     assert.deepEqual(specs.map((s) => [s.agentId, s.agentToken, s.sessionId]), [
-      ['claude-saad', 'token-of-claude-saad', 'session-1'],
-      ['agy-saad', 'token-of-agy-saad', 'session-1'],
+      ['claude-sara', 'token-of-claude-sara', 'session-1'],
+      ['agy-sara', 'token-of-agy-sara', 'session-1'],
     ]);
     // Opening it again, as a reload of the page does, must not start them twice.
     await rooms.open(room.roomCode);
     assert.equal(specs.length, 2);
 
-    assert.equal((await rooms.agents.update('claude-saad', { access: 'read', name: 'Sam' })).name, 'Sam');
+    assert.equal((await rooms.agents.update('claude-sara', { access: 'read', name: 'Sam' })).name, 'Sam');
     assert.equal(specs.at(-1).access, 'read');
-    await rooms.agents.remove('agy-saad');
-    assert.deepEqual(rooms.list()[0].agents.map((a) => a.agentId), ['claude-saad', 'claude-saad-2']);
+    await rooms.agents.remove('agy-sara');
+    assert.deepEqual(rooms.list()[0].agents.map((a) => a.agentId), ['claude-sara', 'claude-sara-2']);
     await rooms.close();
   });
 
