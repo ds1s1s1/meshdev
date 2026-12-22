@@ -60,6 +60,90 @@ function firstLine(output: string): string {
   return (output.split(/\r?\n/).find((l) => l.trim().length > 0)?.trim() || 'installed').slice(0, 80);
 }
 
+function latestSubdirFile(baseDir: string, dirPrefix: string, relSuffix: string[]): string | null {
+  try {
+    if (!fs.existsSync(baseDir)) return null;
+    const dirs = fs
+      .readdirSync(baseDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && (!dirPrefix || d.name.startsWith(dirPrefix)))
+      .map((d) => d.name)
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    for (const d of dirs) {
+      const candidate = path.join(baseDir, d, ...relSuffix);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  } catch {
+    // ignore unreadable dirs
+  }
+  return null;
+}
+
+/**
+ * Finds common Windows install locations for agy, claude, and cloudflared when they are not on PATH.
+ */
+export function findKnownWindowsBinary(binName: string): string | null {
+  if (process.platform !== 'win32') return null;
+  const home = os.homedir();
+  const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+  const lower = binName.toLowerCase();
+
+  if (lower === 'agy') {
+    const direct = [
+      path.join(home, '.gemini', 'bin', 'agy.exe'),
+      path.join(localAppData, 'agy', 'bin', 'agy.exe'),
+      path.join(home, '.local', 'bin', 'agy.exe'),
+    ];
+    return direct.find((p) => fs.existsSync(p)) || null;
+  }
+
+  if (lower === 'claude') {
+    const direct = [
+      path.join(home, '.local', 'bin', 'claude.exe'),
+      path.join(home, '.claude', 'local', 'claude.exe'),
+      path.join(appData, 'npm', 'claude.cmd'),
+    ];
+    const hit = direct.find((p) => fs.existsSync(p));
+    if (hit) return hit;
+
+    const vsCodeBin = latestSubdirFile(path.join(home, '.vscode', 'extensions'), 'anthropic.claude-code-', [
+      'resources',
+      'native-binary',
+      'claude.exe',
+    ]);
+    if (vsCodeBin) return vsCodeBin;
+
+    const claude3pRoot = path.join(localAppData, 'Claude-3p', 'claude-code');
+    if (fs.existsSync(claude3pRoot)) {
+      try {
+        const versions = fs
+          .readdirSync(claude3pRoot, { withFileTypes: true })
+          .filter((d) => d.isDirectory())
+          .map((d) => d.name)
+          .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+        for (const ver of versions) {
+          const nested = latestSubdirFile(path.join(claude3pRoot, ver), '', ['claude.exe']);
+          if (nested) return nested;
+        }
+      } catch {
+        // ignore unreadable dirs
+      }
+    }
+    return null;
+  }
+
+  if (lower === 'cloudflared') {
+    const direct = [
+      'C:\\Program Files (x86)\\cloudflared\\cloudflared.exe',
+      'C:\\Program Files\\cloudflared\\cloudflared.exe',
+      path.join(localAppData, 'cloudflared', 'cloudflared.exe'),
+    ];
+    return direct.find((p) => fs.existsSync(p)) || null;
+  }
+
+  return null;
+}
+
 async function checkTool(cmd: string, args: string[] = ['--version']): Promise<ToolStatus> {
   const direct = await safeExecFile(cmd, args, 3000);
   if (direct.ok) {
@@ -67,6 +151,13 @@ async function checkTool(cmd: string, args: string[] = ['--version']): Promise<T
   }
 
   if (process.platform === 'win32') {
+    const known = findKnownWindowsBinary(cmd);
+    if (known) {
+      const res = /\.(cmd|bat)$/i.test(known)
+        ? await safeExecFile('cmd.exe', ['/d', '/c', known, ...args], 3000)
+        : await safeExecFile(known, args, 3000);
+      return { installed: true, version: res.ok ? firstLine(res.output) : 'installed' };
+    }
     const found = await safeExecFile('where.exe', [cmd], 2500, process.env.SystemRoot || undefined);
     if (!found.ok) {
       return { installed: false, version: '' };
@@ -109,7 +200,7 @@ export async function detectSystemInfo(): Promise<SystemInfo> {
       if (info.family !== 'IPv4' || info.internal) continue;
       if (isTailscaleIp(info.address) || /tailscale/i.test(name)) {
         if (!tailscaleIps.includes(info.address)) tailscaleIps.push(info.address);
-      } else {
+      } else if (!/vethernet|wsl|hyper-v|docker|virtualbox|vmware/i.test(name)) {
         if (!lanIps.includes(info.address)) lanIps.push(info.address);
       }
     }
@@ -409,7 +500,8 @@ export function startCloudflareTunnel(
     onExit(code);
   };
 
-  const proc: ChildProcess = spawn('cloudflared', ['tunnel', '--url', `http://127.0.0.1:${port}`], {
+  const cloudflaredBin = findKnownWindowsBinary('cloudflared') || 'cloudflared';
+  const proc: ChildProcess = spawn(cloudflaredBin, ['tunnel', '--url', `http://127.0.0.1:${port}`], {
     shell: false,
     windowsHide: true,
   });

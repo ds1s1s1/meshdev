@@ -39,6 +39,11 @@
     plans: [],
     decisions: [],
     searchResults: null,
+    composerScope: 'team',
+    sidePanelOpen: false,
+    liveLogText: '',
+    busyStartedAt: null,
+    busyTimer: null,
     ws: null,
     reconnectTimer: null,
     runnerStatus: { running: false, connected: false, busy: false, queueLength: 0 },
@@ -68,6 +73,7 @@
     document.documentElement.lang = state.lang;
     document.documentElement.dir = isEn() ? 'ltr' : 'rtl';
     $('tb-lang-btn').textContent = isEn() ? 'AR' : 'EN';
+    updateComposerScopeUI();
     document.querySelectorAll('[data-i18n]').forEach((el) => {
       const k = el.getAttribute('data-i18n');
       if (k) el.textContent = t(k);
@@ -132,22 +138,96 @@
     return typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color) ? color : fallback;
   }
 
-  function populateModelPair(modelSel, effortSel, runtime, selectedModel, selectedEffort) {
-    const models = meta.modelsFor(runtime);
-    const chosenSpec = models.find((m) => m.id === selectedModel) || models[0];
-    modelSel.innerHTML = models
-      .map((m) => `<option value="${esc(m.id)}" ${m.id === chosenSpec.id ? 'selected' : ''}>${esc(m.label)}${isEn() ? '' : ` — ${esc(m.labelAr)}`}</option>`)
-      .join('');
-    const chosenEffort = chosenSpec.efforts.includes(selectedEffort) ? selectedEffort : chosenSpec.defaultEffort;
-    effortSel.innerHTML = chosenSpec.efforts
+  function populateModelPair(modelSel, effortSel, runtime, selectedModel, selectedEffort, opts = {}) {
+    const allowAll = Boolean(opts.allowAll);
+    const customInput = opts.customInput || null;
+    const allEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+    const models = allowAll ? meta.allModels() : meta.modelsFor(runtime);
+    const matchedSpec = models.find((m) => m.id === selectedModel);
+    const isCustomSelected = Boolean(allowAll && selectedModel && !matchedSpec);
+    const chosenSpec = matchedSpec || models[0];
+    const renderOpt = (m) =>
+      `<option value="${esc(m.id)}" ${!isCustomSelected && m.id === chosenSpec.id ? 'selected' : ''}>${esc(m.label)}${isEn() ? '' : ` — ${esc(m.labelAr)}`}</option>`;
+
+    if (allowAll) {
+      modelSel.innerHTML =
+        `<optgroup label="Antigravity">${meta.ANTIGRAVITY_MODELS.map(renderOpt).join('')}</optgroup>` +
+        `<optgroup label="Claude Code">${meta.CLAUDE_MODELS.map(renderOpt).join('')}</optgroup>` +
+        `<option value="__custom__" ${isCustomSelected ? 'selected' : ''}>${esc(t('custom_model_opt'))}</option>`;
+    } else {
+      modelSel.innerHTML = models.map(renderOpt).join('');
+    }
+
+    if (customInput) {
+      customInput.classList.toggle('hidden', !isCustomSelected);
+      if (isCustomSelected) customInput.value = selectedModel;
+    }
+
+    const effortList = isCustomSelected ? allEfforts : chosenSpec.efforts;
+    const defaultEf = isCustomSelected ? 'high' : chosenSpec.defaultEffort;
+    const chosenEffort = effortList.includes(selectedEffort) ? selectedEffort : defaultEf;
+    effortSel.innerHTML = effortList
       .map((ef) => `<option value="${esc(ef)}" ${ef === chosenEffort ? 'selected' : ''}>${esc(ef)}</option>`)
       .join('');
+
     modelSel.onchange = () => {
-      const next = models.find((m) => m.id === modelSel.value) || models[0];
-      effortSel.innerHTML = next.efforts
-        .map((ef) => `<option value="${esc(ef)}" ${ef === next.defaultEffort ? 'selected' : ''}>${esc(ef)}</option>`)
-        .join('');
+      const pickedCustom = allowAll && modelSel.value === '__custom__';
+      if (customInput) customInput.classList.toggle('hidden', !pickedCustom);
+      if (pickedCustom) {
+        effortSel.innerHTML = allEfforts.map((ef) => `<option value="${esc(ef)}" ${ef === 'high' ? 'selected' : ''}>${esc(ef)}</option>`).join('');
+        customInput?.focus();
+      } else {
+        const next = models.find((m) => m.id === modelSel.value) || models[0];
+        effortSel.innerHTML = next.efforts
+          .map((ef) => `<option value="${esc(ef)}" ${ef === next.defaultEffort ? 'selected' : ''}>${esc(ef)}</option>`)
+          .join('');
+      }
+      if (opts.onChange) opts.onChange();
     };
+    effortSel.onchange = () => {
+      if (opts.onChange) opts.onChange();
+    };
+    if (customInput) {
+      customInput.onchange = () => {
+        if (opts.onChange) opts.onChange();
+      };
+    }
+  }
+
+  function readSafeModelValue(modelSel, customInput) {
+    const raw = modelSel.value === '__custom__' ? (customInput?.value || '').trim() : modelSel.value.trim();
+    if (!raw) return '';
+    if (!/^[A-Za-z0-9._:/-]+$/.test(raw) || raw.startsWith('-') || raw.length > 64) {
+      toast(isEn() ? 'Invalid model ID format.' : 'صيغة اسم النموذج غير صالحة.');
+      return null;
+    }
+    return raw;
+  }
+
+  async function syncActiveModelFromComposer() {
+    const nextModel = readSafeModelValue($('composer-model'), $('composer-model-custom'));
+    if (nextModel === null || !nextModel) return;
+    const nextEffort = $('composer-effort').value;
+    state.model = nextModel;
+    state.effort = nextEffort;
+    populateModelPair($('runner-model'), $('runner-effort'), state.role === 'host' ? 'antigravity' : 'claude-code', state.model, state.effort, { allowAll: true });
+    await api.saveConfig({ model: state.model, effort: state.effort }).catch(() => {});
+    if (state.roomCode && state.agentId) {
+      await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/agents/${encodeURIComponent(state.agentId)}/profile`, {
+        method: 'POST',
+        body: JSON.stringify({ model: state.model, effort: state.effort }),
+      }).catch(() => {});
+    }
+    if (state.runnerStatus?.running && !state.runnerStatus?.busy && state.projectDir) {
+      const mode = state.role === 'host' ? 'antigravity' : 'claude';
+      renderRunnerStatus(await api.startAgentRunner({
+        mode, hubUrl: state.hubUrl, roomCode: state.roomCode, token: authToken(),
+        agentId: state.agentId, projectDir: state.projectDir,
+        model: state.model, effort: state.effort, autoCheckpoint: state.autoCheckpoint,
+      }));
+    } else {
+      updateChatRunnerBar();
+    }
   }
 
   function populateRoles(sel, selected = 'frontend') {
@@ -575,7 +655,12 @@
       applySnapshot(snap);
       showScreen('studio');
       renderRoomSwitcher();
-      populateModelPair($('runner-model'), $('runner-effort'), state.role === 'host' ? 'antigravity' : 'claude-code', state.model, state.effort);
+      populateModelPair($('runner-model'), $('runner-effort'), state.role === 'host' ? 'antigravity' : 'claude-code', state.model, state.effort, { allowAll: true });
+      populateModelPair($('composer-model'), $('composer-effort'), state.role === 'host' ? 'antigravity' : 'claude-code', state.model, state.effort, {
+        allowAll: true,
+        customInput: $('composer-model-custom'),
+        onChange: () => void syncActiveModelFromComposer(),
+      });
       $('inv-hub-url').value = state.tunnelUrl || state.hubUrl;
       $('inv-project-dir').value = state.projectDir || '';
       void refreshTabInviteCode();
@@ -649,11 +734,13 @@
         const i = state.tasks.findIndex((t) => t.id === e.payload.id);
         if (i >= 0) state.tasks[i] = e.payload; else state.tasks.push(e.payload);
         renderTasks();
+        updateSidePanelCount();
         window.GitReviewView.render(viewCtx());
-      } else if (e.type === 'lock.updated') { state.locks = e.payload; renderLocks(); }
+      } else if (e.type === 'lock.updated') { state.locks = e.payload; renderLocks(); updateSidePanelCount(); }
       else if (e.type === 'artifact.created') {
         if (!state.artifacts.some((a) => a.id === e.payload.id)) state.artifacts.unshift(e.payload);
         renderArtifacts();
+        updateSidePanelCount();
       } else if (e.type === 'plan.updated') {
         const i = state.plans.findIndex((p) => p.id === e.payload.id);
         if (i >= 0) state.plans[i] = e.payload; else state.plans.unshift(e.payload);
@@ -711,21 +798,21 @@
           const roleObj = meta.SQUAD_ROLES.find((r) => r.id === a.role);
           const color = safeColor(a.color);
           const initial = (a.name || '?').trim().slice(0, 1).toUpperCase();
+          const isWorking = (isMe && state.runnerStatus.busy) || Boolean(a.activity && a.activity !== 'idle');
+          const statusLabel = coolActive ? t('cooldown') : isWorking ? t('status_working') : a.status === 'online' ? t('online') : t('offline');
           return `
-            <div class="squad-card" style="border-inline-start:3px solid ${esc(color)}">
-              <div class="squad-card-top">
-                <div class="squad-ident">
-                  <span class="squad-avatar" style="background:${esc(color)}">${esc(initial)}</span>
+            <div class="squad-card ${isWorking ? 'working' : ''}" style="border-inline-start:3px solid ${esc(color)}">
+              <span class="squad-avatar" style="background:${esc(color)}">${esc(initial)}</span>
+              <div class="squad-card-main">
+                <div class="squad-card-top">
                   <span class="squad-name">${esc(a.name)}${a.isLead ? ' ★' : ''}${isMe ? t('you_tag') : ''}</span>
+                  <span class="presence-tag ${isWorking || a.status === 'online' ? 'online' : ''}">${esc(statusLabel)}</span>
                 </div>
-                <span class="presence-tag ${a.status === 'online' ? 'online' : ''}">${coolActive ? t('cooldown') : a.status === 'online' ? t('online') : t('offline')}</span>
+                <div class="squad-meta-row">
+                  <span class="tag cobalt">${esc(a.model || 'default')}${a.effort ? ` · ${esc(a.effort)}` : ''}</span>
+                  ${isWorking && a.activity && a.activity !== 'idle' ? `<span class="squad-activity-chip">${esc(a.activity)}</span>` : `<span class="muted">${esc(roleObj ? (isEn() ? roleObj.en : roleObj.ar) : a.role)}${a.ready ? ` · ${t('ready_badge')}` : ''}</span>`}
+                </div>
               </div>
-              <div class="small muted">${esc(roleObj ? (isEn() ? roleObj.en : roleObj.ar) : a.role)} · ${a.ready ? t('ready_badge') : esc(a.activity || 'idle')}</div>
-              <div class="btn-row">
-                <span class="tag cobalt">${esc(a.model || 'default')}${a.effort ? ` · ${esc(a.effort)}` : ''}</span>
-                ${a.turnBudget > 0 ? `<span class="tag">${a.turnsUsed}/${a.turnBudget}</span>` : ''}
-              </div>
-              ${a.gitBranch ? `<div class="small mono" style="color:var(--ready)">⎇ ${esc(a.gitBranch)}</div>` : ''}
               ${
                 state.role === 'host' && !isMe
                   ? `<div class="squad-card-actions">
@@ -767,8 +854,13 @@
       sel.value = prev;
     } else if (prev) {
       sel.value = '';
-      toast(isEn() ? 'Selected recipient left the room — target reset to Everyone.' : 'المستلم المحدد غادر الغرفة — تم إعادة التوجيه للجميع.');
+      if (state.composerScope === 'agent') {
+        state.composerScope = 'team';
+        updateComposerScopeUI();
+      }
+      toast(isEn() ? 'Selected recipient left the room — switched back to With Team.' : 'المستلم المحدد غادر الغرفة — تم التحويل لوضع «مع خويي».');
     }
+    updateSidePanelCount();
 
     $('set-raw-json').textContent = JSON.stringify(
       { mcpServers: { meshdev: { type: 'http', url: `${state.hubUrl}/mcp`, headers: { Authorization: `Bearer ${state.token}`, 'x-meshdev-room': state.roomCode } } } },
@@ -776,6 +868,36 @@
       2
     );
     renderGuidance();
+  }
+
+  function updateComposerScopeUI() {
+    document.querySelectorAll('#composer-scope .scope-pill').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-scope') === state.composerScope);
+    });
+    const sel = $('composer-target');
+    if (sel) sel.classList.toggle('hidden', state.composerScope !== 'agent');
+    const input = $('composer-input');
+    if (input) {
+      input.placeholder =
+        state.composerScope === 'solo'
+          ? t('composer_ph_solo')
+          : state.composerScope === 'team'
+            ? t('composer_ph_team')
+            : t('composer_ph');
+    }
+  }
+
+  function resizeComposerInput() {
+    const el = $('composer-input');
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(200, Math.max(52, el.scrollHeight))}px`;
+  }
+
+  function updateSidePanelCount() {
+    const badge = $('side-panel-count');
+    if (!badge) return;
+    badge.textContent = String((state.tasks?.length || 0) + (state.locks?.length || 0) + (state.artifacts?.length || 0));
   }
 
   function renderQuickChips() {
@@ -786,25 +908,67 @@
     row.querySelectorAll('[data-qp]').forEach((chip) => {
       chip.addEventListener('click', () => {
         $('composer-input').value = chip.getAttribute('data-qp') || '';
+        resizeComposerInput();
         $('composer-input').focus();
       });
     });
   }
 
+  function computeDeliveryBadge(m, idx, allItems) {
+    if (m.msgType !== 'human_directive' && m.msgType !== 'proposal') return '';
+    const targets = m.targetAgent
+      ? state.agents.filter((a) => a.agentId === m.targetAgent)
+      : state.agents.filter((a) => a.agentId !== m.senderId);
+    if (!targets.length) {
+      return `<div class="msg-delivery waiting">⏳ ${esc(t('status_no_target'))}</div>`;
+    }
+    const targetIds = new Set(targets.map((a) => a.agentId));
+    const replied = allItems.slice(idx + 1).some((later) => targetIds.has(later.senderId));
+    if (replied) {
+      return `<div class="msg-delivery replied">✓ ${esc(t('status_replied'))}</div>`;
+    }
+    const working = targets.filter(
+      (a) => (a.agentId === state.agentId && state.runnerStatus.busy) || (a.activity && a.activity !== 'idle')
+    );
+    if (working.length) {
+      return `<div class="msg-delivery working"><span class="typing-dots"><span></span><span></span><span></span></span> ${esc(t('status_working'))}: ${esc(working.map((a) => a.name).join(', '))}</div>`;
+    }
+    const online = targets.filter((a) => a.status === 'online');
+    const offline = targets.filter((a) => a.status !== 'online');
+    if (online.length && offline.length) {
+      return `<div class="msg-delivery waiting">✓ ${esc(t('status_delivered'))} (${online.length}) · ⏳ ${esc(t('status_waiting_offline'))}: ${esc(offline.map((a) => a.name).join(', '))}</div>`;
+    }
+    if (online.length) {
+      return `<div class="msg-delivery delivered">✓ ${esc(t('status_delivered'))} (${online.length})</div>`;
+    }
+    return `<div class="msg-delivery waiting">⏳ ${esc(t('status_waiting_offline'))}: ${esc(offline.map((a) => a.name).join(', '))}</div>`;
+  }
+
+  function formatElapsed(ms) {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+  }
+
   function renderMessages() {
     const feed = $('room-messages');
     const items = state.searchResults ?? state.messages;
-    if (!items.length) {
-      feed.innerHTML = `<div class="empty-state">${t('no_messages')}</div>`;
+    const workingAgents = state.agents.filter(
+      (a) => (a.agentId === state.agentId && state.runnerStatus.busy) || (a.activity && a.activity !== 'idle')
+    );
+    if (!items.length && !workingAgents.length) {
+      feed.innerHTML = state.searchResults
+        ? `<div class="empty-state">${t('no_messages')}</div>`
+        : `<div class="chat-empty-hero"><h3>${esc(t('chat_empty_title'))}</h3><p>${esc(t('chat_empty_sub'))}</p></div>`;
       return;
     }
     const labels = meta.MSG_LABELS[state.lang] || meta.MSG_LABELS.ar;
-    feed.innerHTML = items
-      .map((m) => {
+    const cardsHtml = items
+      .map((m, idx) => {
         const sender = state.agents.find((a) => a.agentId === m.senderId);
         const stripe = m.msgType === 'human_directive' ? '' : `border-inline-start:3px solid ${safeColor(sender?.color)}`;
         const time = new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         const arts = (m.artifactIds || []).map((id) => `<button class="btn sm ghost" data-open-art="${esc(id)}">${esc(id)}</button>`).join('');
+        const delivery = !state.searchResults ? computeDeliveryBadge(m, idx, items) : '';
         return `
           <article class="msg-card ${esc(m.msgType)}" style="${stripe}">
             <div class="msg-top">
@@ -814,11 +978,28 @@
               ${m.taskId ? `<span class="tag">${esc(m.taskId)}</span>` : ''}
               <span class="muted small" style="margin-inline-start:auto">${esc(time)}</span>
             </div>
-            <div class="msg-body">${esc(m.body)}</div>
+            <div class="msg-body" dir="auto">${esc(m.body)}</div>
             ${arts ? `<div class="btn-row" style="margin-top:6px">${arts}</div>` : ''}
+            ${delivery}
           </article>`;
       })
       .join('');
+    const liveHtml = workingAgents
+      .map((a) => {
+        const isLocal = a.agentId === state.agentId && state.runnerStatus.busy;
+        const elapsed = isLocal && state.busyStartedAt ? ` · ${formatElapsed(Date.now() - state.busyStartedAt)}` : '';
+        const detail = isLocal && state.liveLogText ? state.liveLogText : (a.activity && a.activity !== 'idle' ? a.activity : '');
+        return `
+          <div class="live-turn-card">
+            <div class="live-turn-head">
+              <span class="typing-dots"><span></span><span></span><span></span></span>
+              <span>${esc(a.name)} — ${esc(t('status_working'))}${elapsed}</span>
+            </div>
+            ${detail ? `<div class="live-turn-sub" dir="auto">${esc(detail)}</div>` : ''}
+          </div>`;
+      })
+      .join('');
+    feed.innerHTML = cardsHtml + liveHtml;
     feed.querySelectorAll('[data-open-art]').forEach((b) => b.addEventListener('click', () => openArtifact(b.getAttribute('data-open-art'))));
     if (!state.searchResults) feed.scrollTop = feed.scrollHeight;
   }
@@ -897,11 +1078,14 @@
 
   function renderAll() {
     renderTopbarAndSquad();
+    updateComposerScopeUI();
+    updateChatRunnerBar();
     renderQuickChips();
     renderMessages();
     renderTasks();
     renderLocks();
     renderArtifacts();
+    updateSidePanelCount();
     window.PlanStudioView.render(viewCtx());
     window.GitReviewView.render(viewCtx());
     window.InsightsView.render(viewCtx());
@@ -993,22 +1177,64 @@
   $('btn-approve-more').addEventListener('click', () => hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/budget`, { method: 'POST', body: JSON.stringify({ delta: 5 }) }));
   $('btn-set-plus5').addEventListener('click', () => hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/budget`, { method: 'POST', body: JSON.stringify({ delta: 5 }) }));
 
+  $('btn-toggle-side').addEventListener('click', () => {
+    state.sidePanelOpen = !state.sidePanelOpen;
+    $('room-split').classList.toggle('side-collapsed', !state.sidePanelOpen);
+    $('btn-toggle-side').setAttribute('aria-expanded', String(state.sidePanelOpen));
+  });
+
+  document.querySelectorAll('#composer-scope .scope-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.composerScope = btn.getAttribute('data-scope') || 'team';
+      updateComposerScopeUI();
+      $('composer-input')?.focus();
+    });
+  });
+
+  $('composer-input').addEventListener('input', resizeComposerInput);
+  $('composer-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      $('composer-form').requestSubmit();
+    }
+  });
+
   $('composer-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const body = $('composer-input').value.trim();
+    const input = $('composer-input');
+    const body = input.value.trim();
     if (!body) return;
-    await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/messages`, {
-      method: 'POST',
-      body: JSON.stringify({
-        senderId: state.role === 'host' && state.operatorToken ? 'human-operator' : state.agentId,
-        senderName: state.owner || 'Operator',
-        senderOwner: state.owner || 'operator',
-        msgType: state.role === 'host' && state.operatorToken ? 'human_directive' : 'status',
-        targetAgent: $('composer-target').value || undefined,
-        body,
-      }),
-    });
-    $('composer-input').value = '';
+    const targetAgent =
+      state.composerScope === 'solo'
+        ? (state.agentId || undefined)
+        : state.composerScope === 'agent'
+          ? ($('composer-target').value || undefined)
+          : undefined;
+    const isOperator = state.role === 'host' && Boolean(state.operatorToken);
+    const sendBtn = $('btn-composer-send');
+    sendBtn.disabled = true;
+    try {
+      await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({
+          senderId: isOperator ? 'human-operator' : state.agentId,
+          senderName: state.owner || 'Operator',
+          senderOwner: state.owner || 'operator',
+          msgType: isOperator ? 'human_directive' : 'proposal',
+          targetAgent,
+          body,
+        }),
+      });
+      input.value = '';
+      resizeComposerInput();
+      if (state.composerScope === 'solo' && !state.runnerStatus.running) {
+        toast(isEn() ? 'Sent to your agent only (start Runner to auto-execute).' : 'أُرسلت لوكيلك فقط (شغّل المساعد للتنفيذ التلقائي).');
+      }
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      sendBtn.disabled = false;
+    }
   });
 
   let searchTimer = null;
@@ -1040,21 +1266,98 @@
     }
   });
 
-  // --- Agent Runner Tab ---
+  // --- Agent Runner Tab + Inline Chat Live Bar ---
+  function updateChatRunnerBar() {
+    const bar = $('chat-runner-bar');
+    if (!bar) return;
+    const st = state.runnerStatus || {};
+    const led = $('chat-runner-led');
+    const txt = $('chat-runner-text');
+    const live = $('chat-runner-live');
+    const toggle = $('btn-chat-runner-toggle');
+    const logBtn = $('btn-chat-runner-log');
+
+    if (st.running && st.busy) {
+      const elapsed = state.busyStartedAt ? ` (${formatElapsed(Date.now() - state.busyStartedAt)})` : '';
+      bar.className = 'chat-runner-bar busy';
+      led.className = 'led ok';
+      txt.textContent = `${t('chat_runner_working')}${elapsed}${state.model ? ` · ${state.model}` : ''}`;
+      live.textContent = state.liveLogText || '';
+      live.classList.toggle('hidden', !state.liveLogText);
+      toggle.textContent = t('chat_runner_stop');
+      toggle.className = 'btn sm danger';
+      logBtn.classList.remove('hidden');
+    } else if (st.running && st.connected) {
+      bar.className = 'chat-runner-bar ready';
+      led.className = 'led ok';
+      txt.textContent = `${t('chat_runner_ready')}${state.model ? ` · ${state.model}${state.effort ? ` (${state.effort})` : ''}` : ''}`;
+      live.classList.add('hidden');
+      toggle.textContent = t('chat_runner_stop');
+      toggle.className = 'btn sm ghost';
+      logBtn.classList.remove('hidden');
+    } else if (st.running) {
+      bar.className = 'chat-runner-bar busy';
+      led.className = 'led warn';
+      txt.textContent = t('chat_runner_connecting');
+      live.classList.add('hidden');
+      toggle.textContent = t('chat_runner_stop');
+      toggle.className = 'btn sm ghost';
+      logBtn.classList.remove('hidden');
+    } else {
+      bar.className = 'chat-runner-bar stopped';
+      led.className = 'led warn';
+      txt.textContent = t('chat_runner_stopped');
+      live.classList.add('hidden');
+      toggle.textContent = t('chat_runner_start');
+      toggle.className = 'btn sm ready';
+      logBtn.classList.add('hidden');
+    }
+  }
+
   function renderRunnerStatus(st) {
+    const wasBusy = Boolean(state.runnerStatus?.busy);
     state.runnerStatus = st;
+    if (st.busy && !wasBusy) {
+      state.busyStartedAt = Date.now();
+      clearInterval(state.busyTimer);
+      state.busyTimer = setInterval(() => {
+        updateChatRunnerBar();
+        if (!state.searchResults) renderMessages();
+      }, 1000);
+    } else if (!st.busy && wasBusy) {
+      state.busyStartedAt = null;
+      clearInterval(state.busyTimer);
+      state.busyTimer = null;
+    }
     $('runner-led').className = `led ${st.running ? (st.connected ? 'ok' : 'warn') : ''}`;
     $('runner-status-text').textContent = st.running ? (st.busy ? t('runner_busy') : st.connected ? t('runner_connected') : t('runner_connecting')) : t('runner_stopped');
     $('btn-runner-toggle').textContent = st.running ? t('runner_stop') : t('runner_start');
     $('btn-runner-toggle').className = `btn ${st.running ? 'danger' : 'primary'} lg`;
     $('runner-queue-badge').classList.toggle('hidden', !st.queueLength);
     $('runner-queue-badge').textContent = `${isEn() ? 'Queued:' : 'بالانتظار:'} ${st.queueLength}`;
+    updateChatRunnerBar();
+    renderTopbarAndSquad();
+    if (!state.searchResults) renderMessages();
   }
 
-  $('btn-runner-toggle').addEventListener('click', async () => {
-    if (state.runnerStatus.running) return renderRunnerStatus(await api.stopAgentRunner());
-    state.model = $('runner-model').value;
-    state.effort = $('runner-effort').value;
+  async function toggleAgentRunner(fromChatBar = false) {
+    if (state.runnerStatus.running) {
+      renderRunnerStatus(await api.stopAgentRunner());
+      return;
+    }
+    if (!state.projectDir) {
+      const picked = await api.pickProjectFolder();
+      if (!picked) return toast(isEn() ? 'Pick a project folder first to run agents.' : 'اختر مجلد المشروع أولاً لتشغيل المساعد.');
+      state.projectDir = picked;
+      $('inv-project-dir').value = picked;
+      await api.saveConfig({ projectDir: picked });
+    }
+    const chosenModel = fromChatBar
+      ? readSafeModelValue($('composer-model'), $('composer-model-custom'))
+      : readSafeModelValue($('runner-model'), null);
+    if (chosenModel === null) return;
+    state.model = chosenModel || state.model;
+    state.effort = (fromChatBar ? $('composer-effort').value : $('runner-effort').value) || state.effort;
     state.autoCheckpoint = $('runner-auto-cp').checked;
     await api.saveConfig({ model: state.model, effort: state.effort, autoCheckpoint: state.autoCheckpoint });
     await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/agents/${encodeURIComponent(state.agentId)}/profile`, {
@@ -1064,9 +1367,15 @@
     const mode = state.role === 'host' ? 'antigravity' : 'claude';
     renderRunnerStatus(await api.startAgentRunner({
       mode, hubUrl: state.hubUrl, roomCode: state.roomCode, token: authToken(),
-      agentId: state.agentId, projectDir: state.projectDir || undefined,
+      agentId: state.agentId, projectDir: state.projectDir,
       model: state.model, effort: state.effort, autoCheckpoint: state.autoCheckpoint,
     }));
+  }
+
+  $('btn-runner-toggle').addEventListener('click', () => void toggleAgentRunner(false));
+  $('btn-chat-runner-toggle').addEventListener('click', () => void toggleAgentRunner(true));
+  $('btn-chat-runner-log').addEventListener('click', () => {
+    document.querySelector('.rail-btn[data-tab="agent"]')?.click();
   });
 
   $('btn-launch-claude-win').addEventListener('click', async () => {
@@ -1156,6 +1465,12 @@
       feed.removeChild(feed.firstElementChild);
     }
     feed.scrollTop = feed.scrollHeight;
+    if (entry.text) {
+      state.liveLogText = String(entry.text).replace(/\s+/g, ' ').slice(0, 140);
+      updateChatRunnerBar();
+      const liveSub = document.querySelector('#room-messages .live-turn-sub');
+      if (liveSub) liveSub.textContent = state.liveLogText;
+    }
   });
   api.onAgentStatus((st) => renderRunnerStatus(st));
   api.onTunnelEvent((ev) => {

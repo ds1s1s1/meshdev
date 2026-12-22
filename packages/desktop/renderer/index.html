@@ -465,7 +465,7 @@
         <!-- TAB 1: Room & Squad Stage -->
         <section id="tab-room" class="tab-view">
           <div id="guidance-bar" class="guidance-bar">
-            <span id="guidance-text" data-i18n="guide_default">الخطوة الجاية: أرسل طلبكم من تبويب "الخطط" ليبدأ الفريق بالتخطيط المشترك.</span>
+            <span id="guidance-text" data-i18n="guide_default">ارمِ خطتك أو طلبك مباشرة في الشات بالأسفل — واختر «أنا لحالي» أو «مع خويي».</span>
             <div class="btn-row">
               <button id="btn-ready-check" class="btn sm ghost" data-i18n="ready_check">فحص الجاهزية</button>
               <button id="btn-im-ready" class="btn sm ready" data-i18n="im_ready">أنا جاهز</button>
@@ -487,26 +487,59 @@
             <button id="btn-clear-emergency" class="btn sm ready" style="margin-inline-start:12px" data-i18n="emergency_resume">استئناف العمل</button>
           </div>
 
-          <div class="room-split">
-            <div id="chat-drop-zone" class="chat-surface">
-              <div class="surface-head">
-                <h2 data-i18n="live_discussion">النقاش الحي</h2>
-                <div class="search-wrap">
-                  <input id="room-search" type="search" data-i18n-placeholder="search_ph" placeholder="ابحث في المحادثة..." />
-                  <button id="btn-clear-search" class="btn ghost sm hidden" aria-label="Clear search">✕</button>
+          <div id="room-split" class="room-split side-collapsed">
+            <div id="chat-drop-zone" class="chat-surface chat-primary">
+              <div class="surface-head chat-head">
+                <h2 data-i18n="live_discussion">الشات</h2>
+                <div class="btn-row chat-head-actions">
+                  <div class="search-wrap">
+                    <input id="room-search" type="search" data-i18n-placeholder="search_ph" placeholder="ابحث..." />
+                    <button id="btn-clear-search" class="btn ghost sm hidden" aria-label="Clear search">✕</button>
+                  </div>
+                  <button type="button" id="btn-toggle-side" class="btn sm ghost side-toggle-btn" aria-expanded="false">
+                    <span data-i18n="side_panel_toggle">المهام والأقفال</span>
+                    <span id="side-panel-count" class="count-pill">0</span>
+                  </button>
                 </div>
               </div>
-              <div id="room-messages" class="messages-scroll"></div>
-              <div id="quick-chips-row" class="quick-chips"></div>
-              <form id="composer-form" class="composer">
-                <select id="composer-target" class="compact-sel"><option value="" data-i18n="to_all">للجميع</option></select>
-                <input id="composer-input" type="text" data-i18n-placeholder="composer_ph" placeholder="اكتب توجيهاً أو اسحب صورة هنا..." required />
-                <button type="button" id="btn-attach-img" class="btn sm ghost" title="Attach image" aria-label="Attach image">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" /></svg>
-                </button>
-                <input id="img-file-input" type="file" accept="image/*" class="hidden" />
-                <button type="submit" class="btn primary" data-i18n="send">إرسال</button>
-              </form>
+              <div id="room-messages" class="messages-scroll chat-thread"></div>
+              <div class="composer-shell">
+                <div id="chat-runner-bar" class="chat-runner-bar stopped">
+                  <span id="chat-runner-led" class="led"></span>
+                  <div class="chat-runner-info">
+                    <span id="chat-runner-text">المساعد متوقف — شغّله لتبدأ الوكلاء بالتنفيذ التلقائي فور الإرسال</span>
+                    <span id="chat-runner-live" class="chat-runner-live hidden"></span>
+                  </div>
+                  <div class="btn-row">
+                    <button type="button" id="btn-chat-runner-log" class="btn sm ghost hidden" data-i18n="chat_runner_log">السجل</button>
+                    <button type="button" id="btn-chat-runner-toggle" class="btn sm ready" data-i18n="chat_runner_start">تشغيل المساعد الآن</button>
+                  </div>
+                </div>
+                <div id="quick-chips-row" class="quick-chips"></div>
+                <form id="composer-form" class="composer-card">
+                  <textarea id="composer-input" rows="2" data-i18n-placeholder="composer_ph_team" placeholder="ارمِ خطتك للوكلاء (أنت وخويك)... (Enter للإرسال · Shift+Enter لسطر جديد)" required></textarea>
+                  <div class="composer-bar">
+                    <div id="composer-scope" class="scope-pills" role="group" aria-label="Message audience">
+                      <button type="button" class="scope-pill" data-scope="solo" data-i18n="scope_solo">أنا لحالي</button>
+                      <button type="button" class="scope-pill active" data-scope="team" data-i18n="scope_team">مع خويي</button>
+                      <button type="button" class="scope-pill" data-scope="agent" data-i18n="scope_agent">وكيل محدد</button>
+                    </div>
+                    <select id="composer-target" class="compact-sel hidden" aria-label="Target agent"><option value="" data-i18n="to_all">للجميع</option></select>
+                    <div class="composer-model-wrap">
+                      <select id="composer-model" class="compact-sel model-sel" aria-label="Model"></select>
+                      <input id="composer-model-custom" type="text" dir="ltr" class="compact-sel custom-model-input hidden" data-i18n-placeholder="custom_model_ph" placeholder="claude-fable-5-2" />
+                      <select id="composer-effort" class="compact-sel effort-sel" aria-label="Effort"></select>
+                    </div>
+                    <div class="composer-actions">
+                      <button type="button" id="btn-attach-img" class="btn sm ghost" title="Attach image" aria-label="Attach image">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" /></svg>
+                      </button>
+                      <input id="img-file-input" type="file" accept="image/*" class="hidden" />
+                      <button type="submit" id="btn-composer-send" class="btn sm send-cobalt" data-i18n="send">إرسال</button>
+                    </div>
+                  </div>
+                </form>
+              </div>
             </div>
 
             <aside class="side-surface">

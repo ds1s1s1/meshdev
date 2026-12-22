@@ -10,6 +10,7 @@ import {
   type WsEvent,
 } from '@meshdev/protocol';
 import { createSafetyCheckpoint } from './git-ops.js';
+import { findKnownWindowsBinary } from './system.js';
 
 export interface AgentRunnerOptions {
   mode: 'claude' | 'antigravity' | 'antigravity-notify';
@@ -127,6 +128,15 @@ function resolveWindowsBinary(
             resolve({ file: 'cmd.exe', prefixArgs: ['/d', '/c', shimPath], viaShim: true, found: true });
             return;
           }
+          const known = findKnownWindowsBinary(binName);
+          if (known) {
+            if (/\.(cmd|bat)$/i.test(known)) {
+              resolve({ file: 'cmd.exe', prefixArgs: ['/d', '/c', known], viaShim: true, found: true });
+            } else {
+              resolve({ file: known, prefixArgs: [], viaShim: false, found: true });
+            }
+            return;
+          }
           resolve({ file: binName, prefixArgs: [], viaShim: false, found: false });
         }
       );
@@ -170,10 +180,10 @@ export class AgentRunnerController {
     void this.drainQueue();
   }
 
-  private async postHub(pathSuffix: string, body: Record<string, unknown>) {
-    if (!this.opts) return;
+  private async postHub(pathSuffix: string, body: Record<string, unknown>, logErrors = false): Promise<boolean> {
+    if (!this.opts) return false;
     try {
-      await fetch(`${this.opts.hubUrl.replace(/\/+$/, '')}/api/rooms/${encodeURIComponent(this.opts.roomCode)}${pathSuffix}`, {
+      const res = await fetch(`${this.opts.hubUrl.replace(/\/+$/, '')}/api/rooms/${encodeURIComponent(this.opts.roomCode)}${pathSuffix}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -182,8 +192,15 @@ export class AgentRunnerController {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(8000),
       });
-    } catch {
-      // ignore transient activity update failures
+      if (!res.ok && logErrors) {
+        this.log('warn', `تعذر نشر الرد في الغرفة (HTTP ${res.status}).`);
+      }
+      return res.ok;
+    } catch (err) {
+      if (logErrors) {
+        this.log('warn', `تعذر نشر الرد في الغرفة: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      return false;
     }
   }
 
@@ -425,17 +442,35 @@ export class AgentRunnerController {
     }
 
     if (opts.autoCheckpoint) {
-      const cp = await createSafetyCheckpoint(cwd, opts.agentId);
-      if (cp.ok && cp.ref) this.log('info', `نقطة حفظ تلقائية: ${cp.note}`);
-      else if (!cp.ok) this.log('warn', `تعذر إنشاء نقطة حفظ: ${cp.note}`);
+      if (fs.existsSync(path.join(cwd, '.git'))) {
+        const cp = await createSafetyCheckpoint(cwd, opts.agentId);
+        if (cp.ok && cp.ref) this.log('info', `نقطة حفظ تلقائية: ${cp.note}`);
+        else if (!cp.ok) this.log('warn', `تعذر إنشاء نقطة حفظ: ${cp.note}`);
+      } else {
+        this.log('info', 'تم تخطي نقطة الحفظ (المجلد ليس مستودع Git).');
+      }
     }
 
-    const binName = opts.mode === 'antigravity' ? 'agy' : 'claude';
+    const AGY_CLAUDE_MODELS = new Set(['claude-opus-5-5', 'claude-sonnet-5-5']);
+    const normalizedModel = rawModel === 'orchestrator' ? 'gemini-pro-orchestrator-neon' : rawModel;
+    const baseModel = normalizedModel.replace(/-(?:low|medium|high|xhigh|max)$/i, '');
+    const isClaudeOnly = /^(?:claude-|fable$|haiku$|opus$|sonnet$)/i.test(baseModel);
+    const binName: 'agy' | 'claude' =
+      opts.mode === 'claude' || (opts.mode === 'antigravity' && isClaudeOnly && !AGY_CLAUDE_MODELS.has(baseModel))
+        ? 'claude'
+        : 'agy';
     const resolved = await resolveWindowsBinary(binName);
     if (!resolved.found && process.platform === 'win32') {
-      this.log('warn', `أداة ${binName} غير موجودة على PATH. تم حفظ التنبيه في السجل.`);
+      const msg = `أداة ${binName} غير موجودة (لا في PATH ولا في المسارات الافتراضية).`;
+      this.log('error', msg);
+      this.onNotify('الأداة غير مثبتة', msg);
       return;
     }
+
+    const modelHasEffortSuffix =
+      /-(?:low|medium|high|xhigh|max)$/i.test(normalizedModel) ||
+      /^gemini-pro-orchestrator(?:-neon)?$/i.test(normalizedModel);
+    const passEffort = binName === 'agy' && modelHasEffortSuffix ? '' : rawEffort;
 
     const cliArgs: string[] = [];
     if (resolved.viaShim) {
@@ -444,18 +479,20 @@ export class AgentRunnerController {
       cliArgs.push('-p', item.envelope);
     }
     if (opts.sessionId?.trim() && isSafeCliToken(opts.sessionId.trim())) {
-      cliArgs.push(opts.mode === 'antigravity' ? '--conversation' : '--resume', opts.sessionId.trim());
+      cliArgs.push(binName === 'agy' ? '--conversation' : '--resume', opts.sessionId.trim());
     }
-    if (rawModel) cliArgs.push('--model', rawModel);
-    if (rawEffort) cliArgs.push('--effort', rawEffort);
+    if (normalizedModel) cliArgs.push('--model', normalizedModel);
+    if (passEffort) cliArgs.push('--effort', passEffort);
+    if (binName === 'agy') cliArgs.push('--print-timeout', '180s');
 
     this.log(
       'info',
-      `تشغيل ${binName}${rawModel ? ` --model ${rawModel}` : ''}${rawEffort ? ` --effort ${rawEffort}` : ''} داخل ${cwd}...`
+      `تشغيل ${binName} (${path.basename(resolved.file)})${normalizedModel ? ` --model ${normalizedModel}` : ''}${passEffort ? ` --effort ${passEffort}` : ''} داخل ${cwd}...`
     );
 
     let sawRateLimit = false;
     let exitCode: number | null = null;
+    let stdoutAcc = '';
     let stderrAcc = '';
     await new Promise<void>((resolve) => {
       let child: ChildProcess;
@@ -471,7 +508,7 @@ export class AgentRunnerController {
             MESHDEV_ROOM: opts.roomCode,
             MESHDEV_TOKEN: opts.token,
             MESHDEV_AGENT_ID: opts.agentId,
-            ...(opts.mode === 'claude' && rawEffort ? { CLAUDE_CODE_EFFORT_LEVEL: rawEffort } : {}),
+            ...(binName === 'claude' && passEffort ? { CLAUDE_CODE_EFFORT_LEVEL: passEffort } : {}),
           },
         });
       } catch (err) {
@@ -489,13 +526,16 @@ export class AgentRunnerController {
       }
 
       const emitChunk = (level: 'out' | 'warn', buf: Buffer) => {
-        const text = buf.toString('utf8').trim();
-        if (!text) return;
-        if (level === 'warn') {
-          stderrAcc = (stderrAcc + '\n' + text).slice(-4000);
-          if (RATE_LIMIT_RE.test(text)) sawRateLimit = true;
+        const text = buf.toString('utf8');
+        const trimmed = text.trim();
+        if (!trimmed) return;
+        if (level === 'out') {
+          stdoutAcc = (stdoutAcc + text).slice(-16000);
+        } else {
+          stderrAcc = (stderrAcc + '\n' + trimmed).slice(-4000);
+          if (RATE_LIMIT_RE.test(trimmed)) sawRateLimit = true;
         }
-        this.log(level, text.slice(0, 700));
+        this.log(level, trimmed.slice(0, 700));
       };
       child.stdout?.on('data', (b) => emitChunk('out', b));
       child.stderr?.on('data', (b) => emitChunk('warn', b));
@@ -511,6 +551,25 @@ export class AgentRunnerController {
         resolve();
       });
     });
+
+    const replyBody = stdoutAcc.trim();
+    if (exitCode === 0 && replyBody) {
+      await this.postHub(
+        '/messages',
+        {
+          senderId: opts.agentId,
+          msgType: 'status',
+          model: normalizedModel || undefined,
+          effort: passEffort || undefined,
+          body: replyBody.slice(0, 12000),
+        },
+        true
+      );
+    } else if (exitCode !== 0) {
+      const errPreview = (stderrAcc || replyBody || `exit code ${exitCode ?? 'unknown'}`).trim().slice(0, 260);
+      this.log('error', `فشلت جولة ${binName}: ${errPreview}`);
+      this.onNotify(`خطأ ${binName}`, errPreview);
+    }
 
     if (sawRateLimit && exitCode !== 0 && RATE_LIMIT_RE.test(stderrAcc)) {
       this.log('warn', 'تم اكتشاف حد الاشتراك (Rate Limit) — تفعيل التهدئة التلقائية لمدة 15 دقيقة.');
@@ -557,7 +616,10 @@ export function launchClaudeInteractiveWindow(opts: {
     ...(opts.effort ? { CLAUDE_CODE_EFFORT_LEVEL: opts.effort } : {}),
   };
 
-  const claudeArgs = ['claude'];
+  const knownClaude = process.platform === 'win32' ? findKnownWindowsBinary('claude') : null;
+  const claudeBin =
+    knownClaude && !/["\r\n&|<>^%!();`]/.test(knownClaude) ? knownClaude : 'claude';
+  const claudeArgs = [claudeBin];
   if (opts.model) claudeArgs.push('--model', opts.model);
   if (opts.effort) claudeArgs.push('--effort', opts.effort);
 
@@ -571,6 +633,6 @@ export function launchClaudeInteractiveWindow(opts: {
     return;
   }
 
-  const child = spawn('claude', claudeArgs.slice(1), { cwd, env, shell: false, detached: true, stdio: 'ignore' });
+  const child = spawn(claudeBin, claudeArgs.slice(1), { cwd, env, shell: false, detached: true, stdio: 'ignore' });
   child.unref();
 }
