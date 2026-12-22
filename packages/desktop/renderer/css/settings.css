@@ -1,0 +1,132 @@
+.settings-page {
+  flex: 1;
+  overflow: auto;
+  padding: 28px max(24px, calc(50% - 340px)) 48px;
+}
+.settings-page h1 {
+  margin-block-end: 20px;
+  font-size: 22px;
+  font-weight: 600;
+}
+.back .icon {
+  margin-inline-start: -4px;
+}
+.set-section {
+  padding-block: 18px;
+  border-block-start: 1px solid var(--line);
+}
+.set-section h2 {
+  margin-block-end: 4px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.set-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 52px;
+  padding-block: 8px;
+}
+.set-row > :first-child {
+  max-width: 420px;
+}
+.set-row > :last-child:not(:first-child) {
+  flex: none;
+}
+.set-row p {
+  font-size: 13px;
+}
+.set-label {
+  font-weight: 500;
+}
+.set-row input[type='text'] {
+  width: 200px;
+}
+.set-row input[inputmode='numeric'] {
+  width: 90px;
+}
+
+.checks {
+  display: grid;
+  gap: 2px;
+}
+.checks:not(:empty) {
+  padding-block: 6px 10px;
+}
+.checks li {
+  display: flex;
+  gap: 10px;
+  padding-block: 6px;
+}
+.checks li > .icon {
+  margin-block-start: 2px;
+  color: var(--ok);
+}
+.checks .warn > .icon {
+  color: var(--wait);
+}
+.checks .fail > .icon {
+  color: var(--bad);
+}
+.checks strong {
+  margin-inline-end: 8px;
+  font-weight: 500;
+}
+
+.advanced > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  border-radius: 6px;
+}
+.advanced > summary::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin-inline-start: auto;
+  border: solid var(--ink-3);
+  border-width: 0 1.6px 1.6px 0;
+  rotate: 45deg;
+}
+.advanced[open] > summary::after {
+  rotate: 225deg;
+}
+.set-block {
+  display: grid;
+  gap: 8px;
+  padding-block: 16px;
+}
+.set-block h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.set-block > .muted {
+  margin-block-start: -6px;
+  font-size: 13px;
+}
+.set-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.set-fields select {
+  width: 150px;
+}
+.set-fields input {
+  flex: 1;
+  width: auto;
+  min-width: 200px;
+}
+.tunnel {
+  display: grid;
+  gap: 6px;
+}
+.tunnel p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tunnel p:empty {
+  display: none;
+}

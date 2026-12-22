@@ -54,6 +54,8 @@ export interface ToolStatus {
   installed: boolean;
   version: string;
   path: string;
+  /** False when the CLI is installed but nobody is signed in. Missing when it was not checked. */
+  signedIn?: boolean;
 }
 export type Tools = Record<'claude' | 'agy' | 'git' | 'node' | 'tailscale' | 'cloudflared', ToolStatus>;
 

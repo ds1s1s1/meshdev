@@ -1,216 +1,115 @@
 import fs from 'node:fs';
-import path from 'node:path';
+import type { AgentRunState, MeshApi, Runtime } from './api.js';
 import { getGitStatus } from './git-ops.js';
-import { detectSystemInfo } from './system.js';
+import { hubSnapshot } from './hub-client.js';
+import { say } from './messages.js';
+import { addresses } from './network.js';
+import type { StoredRoom } from './store.js';
+import { CLI_OF, getTools } from './tools.js';
 
-export interface DoctorCheck {
-  id: string;
-  labelAr: string;
-  labelEn: string;
-  status: 'ok' | 'warn' | 'fail';
-  detail: string;
-  fixAr: string;
-  fixEn: string;
+type Check = Awaited<ReturnType<MeshApi['runDoctor']>>['checks'][number];
+
+/** What the checks look at. `room` is null on the start screen. */
+export interface DoctorInput {
+  room: (Pick<StoredRoom, 'isHost' | 'projectDir' | 'agents' | 'roomCode'> & { hubUrl: string; token: string }) | null;
+  states: AgentRunState[];
+  tunnelUrl: string | null;
 }
 
-export async function runHealthDoctor(opts: {
-  hubUrl: string;
-  roomCode?: string;
-  token?: string;
-  projectDir?: string;
-  role?: 'host' | 'guest' | null;
-}): Promise<{ checks: DoctorCheck[]; okCount: number; failCount: number }> {
-  const checks: DoctorCheck[] = [];
-  const base = opts.hubUrl.trim().replace(/\/+$/, '');
+const LABEL: Record<Runtime, string> = { 'claude-code': 'Claude Code', antigravity: 'Antigravity' };
 
-  // 1. Hub reachability
+export async function runDoctor({ room, states, tunnelUrl }: DoctorInput): Promise<{ checks: Check[] }> {
+  const tools = await getTools(true);
+  const checks: Check[] = [];
+  const add = (id: string, status: Check['status'], label: string, detail: string, fix = '') =>
+    checks.push({ id, status, label, detail, fix });
+
+  const both: Runtime[] = ['claude-code', 'antigravity'];
+  const anyInstalled = both.some((r) => tools[CLI_OF[r]].installed);
+  for (const runtime of both) {
+    const tool = tools[CLI_OF[runtime]];
+    const name = LABEL[runtime];
+    const used = room?.agents.some((a) => a.runtime === runtime) ?? false;
+    if (!tool.installed) {
+      add(
+        CLI_OF[runtime],
+        used || !anyInstalled ? 'fail' : 'warn',
+        say(`برنامج ${name}`, name),
+        say('غير مثبت على هذا الجهاز.', 'Not installed on this PC.'),
+        used || !anyInstalled
+          ? say(`ثبّت ${name} من موقعه الرسمي، ثم اضغط فحص مرة ثانية.`, `Install ${name} from its official site, then check again.`)
+          : say(`ثبّته إذا تبي وكيل من ${name}.`, `Install it if you want a ${name} agent.`)
+      );
+      continue;
+    }
+    add(CLI_OF[runtime], 'ok', say(`برنامج ${name}`, name), say(`مثبت ${tool.version}`, `Installed ${tool.version}`).trim());
+
+    const mine = states.filter((s) => s.runtime === runtime);
+    const signedOut = tool.signedIn === false || mine.some((s) => s.error?.code === 'login_required');
+    const signedIn = tool.signedIn === true || mine.some((s) => s.turns > 0);
+    const label = say(`حساب ${name}`, `${name} account`);
+    if (signedOut) {
+      add(`${CLI_OF[runtime]}-login`, 'fail', label, say('ما سجلت الدخول.', 'You are not signed in.'), say('اضغط تسجيل الدخول جنب الوكيل.', 'Press Sign in next to the agent.'));
+    } else if (signedIn) {
+      add(`${CLI_OF[runtime]}-login`, 'ok', label, say('مسجل دخول.', 'Signed in.'));
+    }
+  }
+
+  if (!tools.git.installed) {
+    add(
+      'git',
+      'warn',
+      'Git',
+      say('غير مثبت، فما راح تشوف التغييرات ولا تقدر ترجع لنسخة سابقة.', 'Not installed, so you cannot see changes or go back to an earlier state.'),
+      say('ثبّته من git-scm.com.', 'Install it from git-scm.com.')
+    );
+  }
+
+  if (!room) return { checks };
+
+  const folder = say('مجلد المشروع', 'Project folder');
+  if (!room.projectDir || !fs.existsSync(room.projectDir)) {
+    add('folder', 'fail', folder, room.projectDir || say('ما اخترت مجلد.', 'No folder chosen.'), say('اختر مجلد موجود على جهازك.', 'Choose a folder that exists on this PC.'));
+  } else {
+    add('folder', 'ok', folder, room.projectDir);
+    if (tools.git.installed) {
+      const repo = (await getGitStatus(room.projectDir)).isRepo;
+      add(
+        'repo',
+        repo ? 'ok' : 'warn',
+        say('متابعة التغييرات', 'Change tracking'),
+        repo
+          ? say('شغالة: تقدر تشوف التغييرات وترجع عنها.', 'On: you can see changes and undo them.')
+          : say('المجلد ما فيه Git، فما تقدر ترجع عن تعديلات الوكلاء.', 'The folder does not use Git, so agent edits cannot be undone.'),
+        repo ? '' : say('اطلب من أي وكيل: "فعّل Git في المشروع".', 'Ask any agent: "Set up Git in this project".')
+      );
+    }
+  }
+
+  const hub = room.isHost ? say('الغرفة على جهازك', 'The room on this PC') : say('جهاز صاحب الغرفة', "The host's PC");
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-    let res: Response;
-    try {
-      res = await fetch(`${base}/health`, { signal: controller.signal });
-    } finally {
-      clearTimeout(timer);
-    }
-    if (res.ok) {
-      checks.push({
-        id: 'hub',
-        labelAr: 'الاتصال بالخادم (Hub)',
-        labelEn: 'Hub Reachability',
-        status: 'ok',
-        detail: base,
-        fixAr: '',
-        fixEn: '',
-      });
-    } else {
-      checks.push({
-        id: 'hub',
-        labelAr: 'الاتصال بالخادم (Hub)',
-        labelEn: 'Hub Reachability',
-        status: 'fail',
-        detail: `HTTP ${res.status}`,
-        fixAr: 'تأكد أن جهاز المضيف مشغّل وأن الرابط صحيح.',
-        fixEn: 'Ensure host Hub is running and the URL is correct.',
-      });
-    }
+    await hubSnapshot(room.hubUrl, room.token, room.roomCode);
+    add('host', 'ok', hub, say('متصل.', 'Connected.'));
   } catch (err) {
-    checks.push({
-      id: 'hub',
-      labelAr: 'الاتصال بالخادم (Hub)',
-      labelEn: 'Hub Reachability',
-      status: 'fail',
-      detail: err instanceof Error ? err.message : String(err),
-      fixAr: 'استخدم Tailscale أو شغّل Cloudflare Tunnel إذا كنتم على شبكات مختلفة.',
-      fixEn: 'Use Tailscale or Cloudflare Tunnel when on different networks.',
-    });
+    add(
+      'host',
+      'fail',
+      hub,
+      err instanceof Error ? err.message : String(err),
+      room.isHost ? say('سكّر البرنامج وافتحه من جديد.', 'Close the app and open it again.') : say('تأكد أن جهازه شغال، أو اطلب منه دعوة جديدة.', 'Make sure their PC is on, or ask them for a new invite.')
+    );
   }
 
-  // 2. Room auth
-  if (opts.roomCode && opts.token) {
-    try {
-      const res = await fetch(`${base}/api/rooms/${encodeURIComponent(opts.roomCode)}`, {
-        headers: { Authorization: `Bearer ${opts.token}` },
-        signal: AbortSignal.timeout(3500),
-      });
-      checks.push({
-        id: 'auth',
-        labelAr: 'رمز الغرفة والصلاحيات',
-        labelEn: 'Room Token & Auth',
-        status: res.ok ? 'ok' : 'fail',
-        detail: res.ok ? opts.roomCode : `HTTP ${res.status}`,
-        fixAr: res.ok ? '' : 'اطلب كود دعوة جديد من المضيف.',
-        fixEn: res.ok ? '' : 'Ask the host for a fresh invite code.',
-      });
-    } catch {
-      checks.push({
-        id: 'auth',
-        labelAr: 'رمز الغرفة والصلاحيات',
-        labelEn: 'Room Token & Auth',
-        status: 'warn',
-        detail: 'Skipped (Hub unreachable)',
-        fixAr: 'أصلح اتصال الخادم أولاً.',
-        fixEn: 'Fix Hub connectivity first.',
-      });
-    }
+  if (room.isHost) {
+    const reach = addresses()[0]?.reach;
+    const label = say('دعوة الأصدقاء', 'Inviting friends');
+    const further = tools.cloudflared.installed
+      ? say('للي برّا شبكتك، افتح رابط الإنترنت من نافذة الدعوة.', 'For friends elsewhere, turn on the internet link in the invite window.')
+      : say('للي برّا شبكتك، ثبّت cloudflared أو Tailscale.', 'For friends elsewhere, install cloudflared or Tailscale.');
+    if (tunnelUrl) add('invite', 'ok', label, say('الدعوة تشتغل من أي مكان.', 'Invites work from anywhere.'));
+    else if (reach === 'tailscale') add('invite', 'ok', label, say('الدعوة تشتغل لأصدقائك في Tailscale.', 'Invites work for friends in your Tailscale network.'));
+    else if (reach === 'lan') add('invite', 'ok', label, say('الدعوة تشتغل للأجهزة على نفس الشبكة.', 'Invites work for PCs on the same network.'), further);
+    else add('invite', 'warn', label, say('جهازك مو متصل بأي شبكة.', 'This PC is not connected to a network.'), say('اتصل بالإنترنت ثم جرّب.', 'Connect to a network, then try again.'));
   }
-
-  // 3. System tools
-  const sys = await detectSystemInfo();
-  const addToolCheck = (
-    id: string,
-    labelAr: string,
-    labelEn: string,
-    st: { installed: boolean; version: string },
-    severity: 'fail' | 'warn',
-    fixAr: string,
-    fixEn: string
-  ) => {
-    checks.push({
-      id,
-      labelAr,
-      labelEn,
-      status: st.installed ? 'ok' : severity,
-      detail: st.installed ? st.version : 'Not found',
-      fixAr: st.installed ? '' : fixAr,
-      fixEn: st.installed ? '' : fixEn,
-    });
-  };
-
-  addToolCheck(
-    'claude',
-    'أداة Claude Code',
-    'Claude Code CLI',
-    sys.tools.claude,
-    opts.role === 'guest' ? 'fail' : 'warn',
-    'ثبّت Claude Code CLI من موقع Anthropic الرسمي.',
-    'Install Claude Code CLI from Anthropic.'
-  );
-  addToolCheck(
-    'agy',
-    'أداة Antigravity CLI (agy)',
-    'Antigravity CLI (agy)',
-    sys.tools.agy,
-    'warn',
-    'اختياري: لتشغيل النماذج مثل Neon/Carbon تلقائياً من داخل البرنامج.',
-    'Optional: enables headless Neon/Carbon execution from the app.'
-  );
-  addToolCheck(
-    'git',
-    'برنامج Git',
-    'Git',
-    sys.tools.git,
-    'fail',
-    'ثبّت Git من git-scm.com لمزامنة الفروع والمراجعة.',
-    'Install Git from git-scm.com for branch sync & reviews.'
-  );
-  addToolCheck(
-    'node',
-    'بيئة Node.js',
-    'Node.js',
-    sys.tools.node,
-    'warn',
-    'تثبيت Node.js يفعّل حارس منع تضارب الملفات وقنوات الدفع الفوري.',
-    'Installing Node.js enables lock hooks and Channels push.'
-  );
-  addToolCheck(
-    'network',
-    'Tailscale أو Cloudflare Tunnel',
-    'Tailscale / Cloudflared',
-    {
-      installed: sys.tools.tailscale.installed || sys.tools.cloudflared.installed,
-      version: sys.tools.tailscale.installed
-        ? `Tailscale (${sys.tailscaleIps[0] || 'ready'})`
-        : sys.tools.cloudflared.installed
-          ? sys.tools.cloudflared.version
-          : '',
-    },
-    'warn',
-    'مفيد للربط مع أخوياك خارج نفس الواي فاي.',
-    'Recommended to connect friends outside your LAN.'
-  );
-
-  // 4. Project folder & MCP config
-  if (opts.projectDir) {
-    const exists = fs.existsSync(opts.projectDir);
-    if (!exists) {
-      checks.push({
-        id: 'project',
-        labelAr: 'مجلد المشروع',
-        labelEn: 'Project Folder',
-        status: 'fail',
-        detail: opts.projectDir,
-        fixAr: 'اختر مجلد مشروع موجود على الجهاز.',
-        fixEn: 'Choose an existing project directory.',
-      });
-    } else {
-      const gs = await getGitStatus(opts.projectDir);
-      checks.push({
-        id: 'git_repo',
-        labelAr: 'حالة مستودع Git',
-        labelEn: 'Git Repository',
-        status: gs.isRepo ? (gs.hasRemote ? 'ok' : 'warn') : 'warn',
-        detail: gs.isRepo ? `${gs.branch} (${gs.hasRemote ? 'remote OK' : 'no remote'})` : 'Not a git repo',
-        fixAr: gs.isRepo ? (gs.hasRemote ? '' : 'اربط المشروع بـ GitHub لتبادل الفروع مع الفريق.') : 'نفّذ git init لمزامنة الكود.',
-        fixEn: gs.isRepo ? (gs.hasRemote ? '' : 'Add a git remote to share branches.') : 'Initialize git to sync code.',
-      });
-
-      const mcpFile = path.join(opts.projectDir, '.mcp.json');
-      checks.push({
-        id: 'mcp_json',
-        labelAr: 'ملف ربط Claude (.mcp.json)',
-        labelEn: 'Claude .mcp.json',
-        status: fs.existsSync(mcpFile) ? 'ok' : 'warn',
-        detail: fs.existsSync(mcpFile) ? mcpFile : 'Missing',
-        fixAr: fs.existsSync(mcpFile) ? '' : 'اضغط "جهّز Claude Code" في تبويب الربط.',
-        fixEn: fs.existsSync(mcpFile) ? '' : 'Click "Setup Claude Code" in the Connect tab.',
-      });
-    }
-  }
-
-  return {
-    checks,
-    okCount: checks.filter((c) => c.status === 'ok').length,
-    failCount: checks.filter((c) => c.status === 'fail').length,
-  };
+  return { checks };
 }
