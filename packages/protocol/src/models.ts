@@ -49,6 +49,20 @@ export const ANTIGRAVITY_MODELS: ModelSpec[] = [
     efforts: ['high'],
     defaultEffort: 'high',
   },
+  {
+    id: 'claude-opus-5-5',
+    label: 'Claude Opus 5.5 (through Antigravity)',
+    labelAr: 'كلود أوبس 5.5 (عبر Antigravity)',
+    efforts: ['low', 'medium', 'high'],
+    defaultEffort: 'medium',
+  },
+  {
+    id: 'claude-sonnet-5-5',
+    label: 'Claude Sonnet 5.5 (through Antigravity)',
+    labelAr: 'كلود سونيت 5.5 (عبر Antigravity)',
+    efforts: ['low', 'medium', 'high'],
+    defaultEffort: 'medium',
+  },
 ];
 
 export const CLAUDE_MODELS: ModelSpec[] = [
@@ -60,16 +74,16 @@ export const CLAUDE_MODELS: ModelSpec[] = [
     defaultEffort: 'high',
   },
   {
-    id: 'claude-opus-5-5',
-    label: 'Claude Opus 5.5',
-    labelAr: 'كلود أوبس 5.5 (برمجة ومهام معقدة)',
+    id: 'claude-opus-5-6',
+    label: 'Claude Opus 5.6',
+    labelAr: 'كلود أوبس 5.6 (برمجة ومهام معقدة)',
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
     defaultEffort: 'high',
   },
   {
-    id: 'claude-sonnet-5-5',
-    label: 'Claude Sonnet 5.5',
-    labelAr: 'كلود سونيت 5.5 (متوازن وسريع)',
+    id: 'claude-sonnet-5-6',
+    label: 'Claude Sonnet 5.6',
+    labelAr: 'كلود سونيت 5.6 (متوازن وسريع)',
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
     defaultEffort: 'medium',
   },
@@ -123,7 +137,7 @@ export const SMART_PRESETS = {
     labelAr: 'متوازن',
     labelEn: 'Balanced',
     antigravity: { model: 'gemini-4-neon', effort: 'medium' },
-    claude: { model: 'claude-sonnet-5-5', effort: 'medium' },
+    claude: { model: 'claude-sonnet-5-6', effort: 'medium' },
   },
   max: {
     id: 'max',

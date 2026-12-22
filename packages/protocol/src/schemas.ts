@@ -53,6 +53,8 @@ export const AgentCardSchema = z.object({
   gitCommit: z.string().max(64).optional(),
   status: AgentStatusSchema.default('online'),
   lastSeenAt: z.string(),
+  /** Messages waiting for this agent, including the ones it is working on. */
+  inbox: z.number().int().min(0).default(0),
 });
 export type AgentCard = z.infer<typeof AgentCardSchema>;
 
@@ -65,6 +67,7 @@ export const MessageTypeSchema = z.enum([
   'blocker',
   'status',
   'human_directive',
+  'reply',
 ]);
 export type MessageType = z.infer<typeof MessageTypeSchema>;
 
@@ -136,6 +139,9 @@ export const MessageSchema = z.object({
   model: z.string().nullable().default(null),
   effort: z.string().nullable().default(null),
   createdAt: z.string(),
+  replyTo: z.number().int().positive().nullable().default(null),
+  /** Agent ids that must act on this message. Empty when it is only information. */
+  recipients: z.array(z.string()).default([]),
 });
 export type Message = z.infer<typeof MessageSchema>;
 
@@ -278,8 +284,13 @@ export const MeshSendInputSchema = z.object({
   senderName: z.string().min(1).max(64).optional(),
   senderOwner: z.string().min(1).max(64).optional(),
   msgType: MessageTypeSchema,
-  targetAgent: z.string().max(64).optional().describe('Target agentId, or omit to broadcast'),
+  targetAgent: z
+    .string()
+    .max(64)
+    .optional()
+    .describe('Agent id, "all" for everyone, or omit to reach the lead'),
   taskId: z.string().max(32).optional(),
+  replyTo: z.number().int().positive().optional(),
   body: z.string().min(1).max(16000),
   artifactIds: z.array(z.string()).default([]),
   model: SafeCliTokenSchema.optional(),
@@ -296,6 +307,7 @@ export type MeshWaitInput = z.infer<typeof MeshWaitInputSchema>;
 export const MeshTasksInputSchema = z.object({
   action: z.enum(['list', 'create', 'claim']),
   agentId: z.string().min(1).max(64).optional(),
+  assignee: z.string().min(1).max(64).optional(),
   taskId: z.string().max(32).optional(),
   title: z.string().min(1).max(160).optional(),
   description: z.string().max(8000).optional(),
@@ -374,6 +386,36 @@ export const MeshMemoryInputSchema = z.object({
 });
 export type MeshMemoryInput = z.infer<typeof MeshMemoryInputSchema>;
 
+// --- Agent turns (hub <-> runner) ---
+
+/** What `POST /api/rooms/:code/agents/:id/inbox/claim` returns. `prompt` is null when there is nothing to do. */
+export interface InboxClaim {
+  items: Message[];
+  prompt: string | null;
+  /** Why the inbox is held even though messages may be waiting. */
+  held: 'stopped' | 'paused' | 'budget' | 'cooldown' | null;
+}
+
+export const InboxDoneInputSchema = z.object({
+  messageIds: z.array(z.number().int().positive()).max(200),
+  outcome: z.enum(['done', 'retry', 'cancelled']).default('done'),
+  /** Final answer of the turn. Omitted or "[skip]" posts nothing. */
+  reply: z.string().max(60000).optional(),
+});
+export type InboxDoneInput = z.infer<typeof InboxDoneInputSchema>;
+
+export const AgentStreamInputSchema = z.object({
+  turnId: z.string().min(1).max(64),
+  seq: z.number().int().min(0),
+  phase: z.enum(['thinking', 'writing', 'tool', 'waiting', 'end']),
+  /** Whole answer so far, not a delta. */
+  text: z.string().max(60000).default(''),
+  /** Short plain description of the current action, e.g. "Edit src/app.js". */
+  detail: z.string().max(200).default(''),
+});
+export type AgentStreamInput = z.infer<typeof AgentStreamInputSchema>;
+export type AgentStreamEvent = AgentStreamInput & { agentId: string };
+
 // --- WebSocket Event Envelope ---
 
 export type WsEventType =
@@ -382,6 +424,8 @@ export type WsEventType =
   | 'room.emergency_stop'
   | 'agent.updated'
   | 'agent.removed'
+  | 'agent.stream'
+  | 'inbox.updated'
   | 'ready.requested'
   | 'message.created'
   | 'peer.wake'
