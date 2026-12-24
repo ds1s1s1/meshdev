@@ -289,3 +289,15 @@ test('broken, huge and unexpected requests get an error and the hub keeps runnin
   assert.equal(big, 413);
   assert.equal((await fetch(`${t.hub.url}/health`)).status, 200);
 });
+
+test('every part of a release carries the same version', async (t) => {
+  const readJson = (file) => JSON.parse(fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'));
+  const { version } = readJson('package.json');
+  const packages = ['protocol', 'hub', 'desktop', 'bridge-claude', 'bridge-antigravity'].map((name) => `packages/${name}/package.json`);
+  for (const file of [...packages, 'packages/bridge-antigravity/plugin-template/plugin.json']) {
+    assert.equal(readJson(file).version, version, file);
+  }
+  const hub = await startTestHub();
+  t.after(() => hub.close());
+  assert.equal((await hub.api('/health')).json.version, version);
+});
