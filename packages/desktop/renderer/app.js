@@ -6,6 +6,8 @@
   const MUTE_SVG_ON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" /><path d="M15.54 8.46a5 5 0 0 1 0 7.07" /><path d="M19.07 4.93a10 10 0 0 1 0 14.14" /></svg>';
   const MUTE_SVG_OFF = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" /><line x1="23" y1="9" x2="17" y2="15" /><line x1="17" y1="9" x2="23" y2="15" /></svg>';
 
+  const MAX_MESSAGES = 400;
+
   const state = {
     config: null,
     lang: 'ar',
@@ -76,6 +78,10 @@
       const k = el.getAttribute('data-i18n-placeholder');
       if (k) el.setAttribute('placeholder', t(k));
     });
+    document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+      el.title = t(el.getAttribute('data-i18n-title'));
+      el.setAttribute('aria-label', el.title);
+    });
     updateResumeBannerText();
     renderRunnerStatus(state.runnerStatus);
     renderAll();
@@ -122,7 +128,9 @@
     const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
     const tok = authToken();
     if (tok) headers.Authorization = `Bearer ${tok}`;
-    const res = await fetch(`${base}${path}`, { ...options, headers, signal: options.signal || AbortSignal.timeout(8000) });
+    const res = await fetch(`${base}${path}`, { ...options, headers, signal: options.signal || AbortSignal.timeout(8000) }).catch(() => {
+      throw new Error(isEn() ? 'The hub does not respond. Check that it is running.' : 'الخادم لا يستجيب. تأكد من أنه يعمل.');
+    });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
@@ -216,9 +224,34 @@
     window.InsightsView.lastDoctor = null;
   }
 
-  function viewCtx() {
-    return { state, esc, hubFetch, toast, renderAll, renderQuickChips };
+  /** Room events rebuild whole views, so carry over what the user is typing and where the cursor is. */
+  function setHtml(root, html) {
+    const fields = () => [...root.querySelectorAll('input, textarea, select')];
+    const keyOf = (el) => el.id || el.getAttribute('data-revise-input');
+    const isEdited = (el) =>
+      el.tagName === 'SELECT' ? !el.selectedOptions[0]?.defaultSelected : el.type !== 'checkbox' && el.value !== el.defaultValue;
+    const edited = new Map(fields().filter((el) => keyOf(el) && isEdited(el)).map((el) => [keyOf(el), el.value]));
+    const active = root.contains(document.activeElement) ? document.activeElement : null;
+    const cursor = active && keyOf(active) ? { key: keyOf(active), start: active.selectionStart, end: active.selectionEnd } : null;
+    root.innerHTML = html;
+    for (const el of fields()) {
+      if (edited.has(keyOf(el))) el.value = edited.get(keyOf(el));
+      if (cursor && cursor.key === keyOf(el)) {
+        el.focus();
+        if (cursor.start != null) el.setSelectionRange(cursor.start, cursor.end);
+      }
+    }
   }
+
+  function viewCtx() {
+    return { state, esc, hubFetch, toast, renderAll, renderQuickChips, setHtml };
+  }
+
+  // Buttons and switches talk to the hub directly. Without this a failed request would look like a dead button.
+  window.addEventListener('unhandledrejection', (e) => {
+    toast(e.reason?.message || String(e.reason));
+    renderTopbarAndSquad();
+  });
 
   // --- Titlebar ---
   $('tb-min-btn').addEventListener('click', () => api.minimize());
@@ -263,6 +296,7 @@
       agentToken: found.agentToken || '',
       roomName: found.roomName || found.roomCode,
       role: found.role,
+      ...(found.agentId ? { agentId: found.agentId } : {}),
     });
     state.hubUrl = found.hubUrl;
     state.roomCode = found.roomCode;
@@ -271,6 +305,7 @@
     state.agentToken = found.agentToken || '';
     state.roomName = found.roomName || found.roomCode;
     state.role = found.role;
+    state.agentId = found.agentId || state.agentId;
     state.savedRooms = cfg.savedRooms || state.savedRooms;
     await enterStudio();
   });
@@ -327,6 +362,14 @@
         void refreshHostInvitePreview();
       });
     });
+  }
+
+  /** The address for invitations. 127.0.0.1 works only on this computer, so a host shares a network address. */
+  function shareUrl() {
+    if (state.tunnelUrl) return state.tunnelUrl;
+    if (state.role !== 'host') return state.hubUrl;
+    const ip = state.sysInfo?.tailscaleIps?.[0] || state.sysInfo?.lanIps?.[0];
+    return $('host-share-url').value.trim() || (ip ? `http://${ip}:${currentHubPort()}` : state.hubUrl);
   }
 
   async function refreshHostInvitePreview() {
@@ -461,19 +504,23 @@
       state.roomCode = invite.roomCode;
       state.token = invite.token;
       state.operatorToken = '';
-      state.agentToken = '';
       state.roomName = invite.roomName || invite.roomCode;
-      state.owner = $('guest-owner').value.trim() || `friend-${Math.floor(Math.random() * 900 + 100)}`;
+      const owner = $('guest-owner').value.trim() || `friend-${Math.floor(Math.random() * 900 + 100)}`;
+      // The same person with the same invite keeps the seat: its ID is taken and only the saved token opens it.
+      const saved = state.savedRooms.find((r) => r.roomCode === invite.roomCode && r.token === invite.token);
+      const keepsSeat = Boolean(saved?.agentToken && saved.agentId && owner === state.owner);
+      state.agentToken = keepsSeat ? saved.agentToken : '';
+      state.owner = owner;
       state.squadRole = $('guest-role').value || 'frontend';
       state.model = $('guest-model').value;
       state.effort = $('guest-effort').value;
-      state.agentId = meta.slugifyId(state.owner, 'claude-code');
+      state.agentId = keepsSeat ? saved.agentId : meta.slugifyId(state.owner, 'claude-code');
 
       const snap = await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}`);
       state.roomName = snap.room?.name || state.roomName;
       const cfg = await api.saveConfig({
         role: 'guest', hubUrl: state.hubUrl, roomCode: state.roomCode, token: state.token,
-        operatorToken: '', agentToken: '',
+        operatorToken: '', agentToken: state.agentToken,
         roomName: state.roomName, displayName: state.owner, agentId: state.agentId,
         squadRole: state.squadRole, model: state.model, effort: state.effort,
       });
@@ -574,9 +621,11 @@
       const snap = await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}`);
       applySnapshot(snap);
       showScreen('studio');
+      followFeed = true;
+      renderMessages();
       renderRoomSwitcher();
       populateModelPair($('runner-model'), $('runner-effort'), state.role === 'host' ? 'antigravity' : 'claude-code', state.model, state.effort);
-      $('inv-hub-url').value = state.tunnelUrl || state.hubUrl;
+      $('inv-hub-url').value = shareUrl();
       $('inv-project-dir').value = state.projectDir || '';
       void refreshTabInviteCode();
       connectWs();
@@ -604,14 +653,19 @@
     renderAll();
   }
 
-  async function connectWs() {
+  let wsAttempt = 0;
+  function closeWs() {
+    wsAttempt++;
     clearTimeout(state.reconnectTimer);
-    if (state.ws) {
-      const old = state.ws;
-      state.ws = null;
-      old.onclose = null;
-      old.close();
-    }
+    const old = state.ws;
+    state.ws = null;
+    old?.close();
+    $('tb-live-dot').classList.remove('online');
+  }
+
+  async function connectWs() {
+    closeWs();
+    const attempt = wsAttempt;
     let ticket;
     try {
       const res = await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/ws-ticket`, {
@@ -620,16 +674,20 @@
       });
       ticket = res.ticket;
     } catch {
+      if (attempt !== wsAttempt) return;
       if (!$('screen-studio').classList.contains('hidden')) {
         state.reconnectTimer = setTimeout(() => void connectWs(), 2500);
       }
       return;
     }
+    // The user left or switched the room while the ticket was on its way.
+    if (attempt !== wsAttempt) return;
     const wsBase = state.hubUrl.replace(/\/+$/, '').replace(/^http/i, 'ws');
     const ws = new WebSocket(`${wsBase}/ws?room=${encodeURIComponent(state.roomCode)}&ticket=${encodeURIComponent(ticket)}&agentId=${encodeURIComponent(state.agentId)}`);
     state.ws = ws;
     ws.addEventListener('open', () => $('tb-live-dot').classList.add('online'));
     ws.addEventListener('message', (ev) => {
+      if (state.ws !== ws) return;
       let e;
       try { e = JSON.parse(ev.data); } catch { return; }
       if (e.type === 'snapshot') applySnapshot(e.payload);
@@ -643,6 +701,8 @@
         renderTopbarAndSquad();
       } else if (e.type === 'message.created') {
         if (!state.messages.some((m) => m.id === e.payload.id)) state.messages.push(e.payload);
+        // The full history stays in the hub and can be searched.
+        state.messages = state.messages.slice(-MAX_MESSAGES);
         renderMessages();
         window.MeshSound.play('ping', state.muted);
       } else if (e.type === 'task.created' || e.type === 'task.updated') {
@@ -686,10 +746,15 @@
     else el.textContent = t('guide_default');
   }
 
+  /** The hub sets these two words itself; everything else is text from the agent. */
+  function activityLabel(activity) {
+    return !activity || activity === 'idle' ? t('activity_idle') : activity === 'ready' ? t('activity_ready') : activity;
+  }
+
   function renderTopbarAndSquad() {
     if (!state.room) return;
     const pct = Math.min(100, Math.round((state.room.turnsUsed / Math.max(1, state.room.turnBudget)) * 100));
-    $('tb-budget-text').textContent = `${state.room.turnsUsed} / ${state.room.turnBudget}`;
+    $('tb-budget-text').textContent = t('budget_used')(state.room.turnsUsed, state.room.turnBudget);
     $('tb-budget-fill').style.width = `${pct}%`;
     $('tb-budget-fill').className = `tb-meter-fill ${pct >= 100 ? 'full' : pct >= 75 ? 'warn' : ''}`;
     $('tb-pause-btn').textContent = state.room.status === 'paused' ? t('tb_resume') : t('tb_pause');
@@ -716,14 +781,14 @@
               <div class="squad-card-top">
                 <div class="squad-ident">
                   <span class="squad-avatar" style="background:${esc(color)}">${esc(initial)}</span>
-                  <span class="squad-name">${esc(a.name)}${a.isLead ? ' ★' : ''}${isMe ? t('you_tag') : ''}</span>
+                  <span class="squad-name" dir="auto">${esc(a.name)}${a.isLead ? ' ★' : ''}${isMe ? t('you_tag') : ''}</span>
                 </div>
                 <span class="presence-tag ${a.status === 'online' ? 'online' : ''}">${coolActive ? t('cooldown') : a.status === 'online' ? t('online') : t('offline')}</span>
               </div>
-              <div class="small muted">${esc(roleObj ? (isEn() ? roleObj.en : roleObj.ar) : a.role)} · ${a.ready ? t('ready_badge') : esc(a.activity || 'idle')}</div>
+              <div class="small muted">${esc(roleObj ? (isEn() ? roleObj.en : roleObj.ar) : a.role)} · ${a.ready ? t('ready_badge') : esc(activityLabel(a.activity))}</div>
               <div class="btn-row">
                 <span class="tag cobalt">${esc(a.model || 'default')}${a.effort ? ` · ${esc(a.effort)}` : ''}</span>
-                ${a.turnBudget > 0 ? `<span class="tag">${a.turnsUsed}/${a.turnBudget}</span>` : ''}
+                ${a.turnBudget > 0 ? `<span class="tag">${esc(a.turnsUsed)}/${esc(a.turnBudget)}</span>` : ''}
               </div>
               ${a.gitBranch ? `<div class="small mono" style="color:var(--ready)">⎇ ${esc(a.gitBranch)}</div>` : ''}
               ${
@@ -791,6 +856,13 @@
     });
   }
 
+  // New messages scroll into view only while the user is reading the end of the chat.
+  let followFeed = true;
+  $('room-messages').addEventListener('scroll', (ev) => {
+    const feed = ev.currentTarget;
+    if (feed.clientHeight && !state.searchResults) followFeed = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+  });
+
   function renderMessages() {
     const feed = $('room-messages');
     const items = state.searchResults ?? state.messages;
@@ -799,11 +871,12 @@
       return;
     }
     const labels = meta.MSG_LABELS[state.lang] || meta.MSG_LABELS.ar;
+    const readingAt = feed.scrollTop;
     feed.innerHTML = items
       .map((m) => {
         const sender = state.agents.find((a) => a.agentId === m.senderId);
         const stripe = m.msgType === 'human_directive' ? '' : `border-inline-start:3px solid ${safeColor(sender?.color)}`;
-        const time = new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const time = new Date(m.createdAt).toLocaleTimeString(isEn() ? 'en' : 'ar-u-nu-latn', { hour: '2-digit', minute: '2-digit' });
         const arts = (m.artifactIds || []).map((id) => `<button class="btn sm ghost" data-open-art="${esc(id)}">${esc(id)}</button>`).join('');
         return `
           <article class="msg-card ${esc(m.msgType)}" style="${stripe}">
@@ -814,13 +887,13 @@
               ${m.taskId ? `<span class="tag">${esc(m.taskId)}</span>` : ''}
               <span class="muted small" style="margin-inline-start:auto">${esc(time)}</span>
             </div>
-            <div class="msg-body">${esc(m.body)}</div>
+            <div class="msg-body" dir="auto">${esc(m.body)}</div>
             ${arts ? `<div class="btn-row" style="margin-top:6px">${arts}</div>` : ''}
           </article>`;
       })
       .join('');
     feed.querySelectorAll('[data-open-art]').forEach((b) => b.addEventListener('click', () => openArtifact(b.getAttribute('data-open-art'))));
-    if (!state.searchResults) feed.scrollTop = feed.scrollHeight;
+    if (!state.searchResults) feed.scrollTop = followFeed ? feed.scrollHeight : readingAt;
   }
 
   function renderTasks() {
@@ -848,10 +921,11 @@
   }
 
   function renderLocks() {
-    $('room-locks-count').textContent = String(state.locks.length);
+    const locks = state.locks.filter((l) => new Date(l.expiresAt).getTime() > Date.now());
+    $('room-locks-count').textContent = String(locks.length);
     const list = $('room-locks');
-    if (!state.locks.length) { list.innerHTML = `<div class="empty-state">${t('no_locks')}</div>`; return; }
-    list.innerHTML = state.locks
+    if (!locks.length) { list.innerHTML = `<div class="empty-state">${t('no_locks')}</div>`; return; }
+    list.innerHTML = locks
       .map((l) => {
         const owner = state.agents.find((a) => a.agentId === l.agentId);
         const mins = Math.max(0, Math.ceil((new Date(l.expiresAt).getTime() - Date.now()) / 60000));
@@ -959,18 +1033,15 @@
       const tab = btn.getAttribute('data-tab');
       document.querySelectorAll('.rail-btn[data-tab]').forEach((b) => b.classList.toggle('active', b === btn));
       document.querySelectorAll('.tab-view').forEach((v) => v.classList.toggle('hidden', v.id !== `tab-${tab}`));
+      // A hidden feed cannot scroll, so messages that came in meanwhile are placed now.
+      if (tab === 'room') renderMessages();
       if (tab === 'git') void window.GitReviewView.refreshStatus(viewCtx());
       if (tab === 'insights') void window.InsightsView.refresh(viewCtx());
     });
   });
 
   $('btn-rail-switch').addEventListener('click', async () => {
-    clearTimeout(state.reconnectTimer);
-    if (state.ws) {
-      const old = state.ws;
-      state.ws = null;
-      old.close();
-    }
+    closeWs();
     if (state.runnerStatus.running) {
       await api.stopAgentRunner().catch(() => {});
     }
@@ -1063,7 +1134,8 @@
     }).catch(() => {});
     const mode = state.role === 'host' ? 'antigravity' : 'claude';
     renderRunnerStatus(await api.startAgentRunner({
-      mode, hubUrl: state.hubUrl, roomCode: state.roomCode, token: authToken(),
+      // Never the operator token: the agent could read it and approve its own work.
+      mode, hubUrl: state.hubUrl, roomCode: state.roomCode, token: state.agentToken || state.token,
       agentId: state.agentId, projectDir: state.projectDir || undefined,
       model: state.model, effort: state.effort, autoCheckpoint: state.autoCheckpoint,
     }));
@@ -1122,7 +1194,7 @@
     try {
       if (!state.agentToken) await ensureSeatJoined();
       const { results } = await api.setupClaudeProject({
-        projectDir: state.projectDir, hubUrl: $('inv-hub-url').value.trim() || state.hubUrl,
+        projectDir: state.projectDir, hubUrl: state.hubUrl,
         roomCode: state.roomCode, token: state.token, agentToken: state.agentToken || undefined, agentId: state.agentId, owner: state.owner, installGitHook: true,
       });
       renderChecklist($('inv-setup-results'), results);
@@ -1172,8 +1244,9 @@
       toast(isEn() ? 'Instant URL is ready!' : 'رابط الإنترنت الفوري جاهز!');
     } else if (ev.status === 'stopped') {
       state.tunnelUrl = null;
-      if ($('host-share-url').value.includes('trycloudflare.com')) $('host-share-url').value = state.hubUrl;
-      if ($('inv-hub-url').value.includes('trycloudflare.com')) $('inv-hub-url').value = state.hubUrl;
+      if ($('host-share-url').value.includes('trycloudflare.com')) $('host-share-url').value = '';
+      if ($('inv-hub-url').value.includes('trycloudflare.com')) $('inv-hub-url').value = shareUrl();
+      renderHostAddressChips(currentHubPort());
       $('btn-host-tunnel').disabled = false;
       $('btn-host-tunnel').textContent = t('host_tunnel_btn');
       $('btn-inv-tunnel').textContent = t('start_tunnel');
@@ -1181,6 +1254,11 @@
       void refreshTabInviteCode();
     }
   });
+
+  // Keeps the remaining minutes right and removes locks that ran out.
+  setInterval(() => {
+    if (state.locks.length) renderLocks();
+  }, 30_000);
 
   // --- Boot ---
   async function boot() {
@@ -1226,6 +1304,10 @@
     api.detectSystem().then((sys) => {
       state.sysInfo = sys;
       updateEnvStrip(sys);
+      if ($('inv-hub-url').value === state.hubUrl) {
+        $('inv-hub-url').value = shareUrl();
+        void refreshTabInviteCode();
+      }
     }).catch(() => {});
   }
   void boot();

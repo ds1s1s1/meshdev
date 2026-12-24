@@ -19,6 +19,8 @@ window.InsightsView = {
     const isEn = state.lang === 'en';
     const ins = this.lastInsights;
     const decisions = state.decisions || [];
+    const statusLabel = (s) => (isEn ? { ok: 'OK', warn: 'Check', fail: 'Problem' } : { ok: 'سليم', warn: 'تنبيه', fail: 'مشكلة' })[s] || esc(s);
+    const roleLabel = (id) => window.MESH_META.SQUAD_ROLES.find((r) => r.id === id)?.[isEn ? 'en' : 'ar'] || id;
 
     const memberRows = ins?.byMember?.length
       ? ins.byMember
@@ -26,13 +28,13 @@ window.InsightsView = {
             (m) => `
             <div class="check-row">
               <div>
-                <strong>${esc(m.name)}</strong> <span class="tag">${esc(m.role)}</span>
+                <strong>${esc(m.name)}</strong> <span class="tag">${esc(roleLabel(m.role))}</span>
                 <div class="muted small">${esc(m.model)} · ${esc(m.effort)}</div>
               </div>
               <div class="btn-row small">
-                <span class="tag cobalt">${m.turnsUsed} ${isEn ? 'turns' : 'ردود'}</span>
-                <span class="tag ready">${m.tasksDone} ${isEn ? 'done' : 'مهام'}</span>
-                <span class="tag review">${m.reviewsDone} ${isEn ? 'reviews' : 'مراجعات'}</span>
+                <span class="tag cobalt">${esc(m.turnsUsed)} ${isEn ? 'turns' : 'ردود'}</span>
+                <span class="tag ready">${esc(m.tasksDone)} ${isEn ? 'done' : 'مهام'}</span>
+                <span class="tag review">${esc(m.reviewsDone)} ${isEn ? 'reviews' : 'مراجعات'}</span>
               </div>
             </div>`
           )
@@ -64,14 +66,14 @@ window.InsightsView = {
                   <strong>${esc(isEn && c.labelEn ? c.labelEn : c.labelAr || c.label)}</strong>
                   <div class="muted small">${esc(c.detail)} ${!isEn && c.fixAr ? `— ${esc(c.fixAr)}` : isEn && c.fixEn ? `— ${esc(c.fixEn)}` : ''}</div>
                 </div>
-                <span class="tag ${c.status === 'ok' ? 'ready' : c.status === 'warn' ? 'warn' : 'err'}">${c.status}</span>
+                <span class="tag ${c.status === 'ok' ? 'ready' : c.status === 'warn' ? 'warn' : 'err'}">${statusLabel(c.status)}</span>
               </div>`
             )
             .join('')}
         </div>`
       : '';
 
-    root.innerHTML = `
+    ctx.setHtml(root, `
       <div class="page-head">
         <div class="item-head">
           <div>
@@ -120,7 +122,7 @@ window.InsightsView = {
         <div class="inset-card">
           <h2>${isEn ? 'Discord / Telegram Alerts (Optional)' : 'إشعارات Discord / Telegram (اختياري)'}</h2>
           <form id="webhook-form" class="stack">
-            <select id="wh-type">
+            <select id="wh-type" aria-label="${isEn ? 'Alert service' : 'خدمة الإشعارات'}">
               <option value="none" ${state.room?.webhookType === 'none' ? 'selected' : ''}>${isEn ? 'Disabled' : 'معطّل'}</option>
               <option value="discord" ${state.room?.webhookType === 'discord' ? 'selected' : ''}>Discord Webhook</option>
               <option value="telegram" ${state.room?.webhookType === 'telegram' ? 'selected' : ''}>Telegram Bot</option>
@@ -147,13 +149,13 @@ window.InsightsView = {
             ${(state.customPrompts || [])
               .map(
                 (p, idx) =>
-                  `<span class="tag">${esc(p.slice(0, 32))}${p.length > 32 ? '…' : ''} <button type="button" class="mini-x" data-del-prompt="${idx}">✕</button></span>`
+                  `<span class="tag">${esc(p.slice(0, 32))}${p.length > 32 ? '…' : ''} <button type="button" class="mini-x" aria-label="${isEn ? 'Delete' : 'حذف'}" data-del-prompt="${idx}">✕</button></span>`
               )
               .join('')}
           </div>
         </div>
       </div>
-    `;
+    `);
 
     document.getElementById('ins-refresh')?.addEventListener('click', () => this.refresh(ctx));
     document.getElementById('ins-run-doctor')?.addEventListener('click', async () => {
@@ -193,17 +195,15 @@ window.InsightsView = {
 
     document.getElementById('decision-add-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const titleEl = document.getElementById('dec-title');
-      const bodyEl = document.getElementById('dec-body');
-      const title = titleEl.value.trim();
-      const body = bodyEl.value.trim();
+      const title = document.getElementById('dec-title').value.trim();
+      const body = document.getElementById('dec-body').value.trim();
       try {
         await hubFetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/decisions`, {
           method: 'POST',
           body: JSON.stringify({ authorId: state.agentId || 'human', authorName: state.owner || 'Operator', title, body }),
         });
-        titleEl.value = '';
-        bodyEl.value = '';
+        document.getElementById('dec-title').value = '';
+        document.getElementById('dec-body').value = '';
         toast(isEn ? 'Decision saved to project memory!' : 'تم حفظ القرار في ذاكرة المشروع!');
       } catch (err) {
         toast(err.message);
@@ -238,6 +238,7 @@ window.InsightsView = {
       e.preventDefault();
       const txt = document.getElementById('custom-prompt-input').value.trim();
       if (!txt) return;
+      document.getElementById('custom-prompt-input').value = '';
       state.customPrompts = [...(state.customPrompts || []), txt].slice(0, 12);
       await window.meshdev.saveConfig({ customPrompts: state.customPrompts });
       this.render(ctx);

@@ -78,6 +78,13 @@ body {
 
 .mono {
   font-family: var(--mono);
+  /* Paths, branches and patterns read from left to right in Arabic too. */
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+html[dir='rtl'] .mono {
+  text-align: right;
 }
 
 .cobalt-text {
@@ -410,7 +417,8 @@ textarea {
 .welcome-screen {
   position: relative;
   display: flex;
-  align-items: center;
+  /* "safe" keeps the top reachable when the window is shorter than the content. */
+  align-items: safe center;
   justify-content: center;
   background:
     radial-gradient(ellipse 60% 45% at 15% 15%, rgba(94, 166, 255, 0.08), transparent 65%),
@@ -1261,7 +1269,7 @@ html[dir='ltr'] .hero-copy h1 {
 /* Main War Room Split */
 .room-split {
   flex: 1;
-  min-height: 0;
+  min-height: 380px;
   display: grid;
   grid-template-columns: 1fr 340px;
   gap: 12px;
@@ -1269,7 +1277,11 @@ html[dir='ltr'] .hero-copy h1 {
 
 @media (max-width: 980px) {
   .room-split {
+    flex: none;
     grid-template-columns: 1fr;
+  }
+  .chat-surface {
+    height: 420px;
   }
 }
 
@@ -1421,6 +1433,11 @@ html[dir='ltr'] .hero-copy h1 {
   gap: 6px;
 }
 
+.item-head > .mono {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .tag {
   display: inline-block;
   padding: 2px 7px;
@@ -1431,6 +1448,7 @@ html[dir='ltr'] .hero-copy h1 {
   color: var(--muted);
 }
 
+.tag.human_directive { color: var(--text); }
 .tag.cobalt { background: var(--cobalt-soft); color: var(--cobalt); }
 .tag.copper { background: var(--copper-soft); color: var(--copper); }
 .tag.ready, .tag.done, .tag.decision { background: var(--ready-soft); color: var(--ready); }

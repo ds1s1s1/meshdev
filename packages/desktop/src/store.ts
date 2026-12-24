@@ -8,6 +8,7 @@ export interface SavedRoomRef {
   token: string;
   operatorToken?: string;
   agentToken?: string;
+  agentId?: string;
   roomName: string;
   role: 'host' | 'guest';
 }
@@ -157,6 +158,7 @@ export function saveConfig(patch: Partial<DesktopConfig>): DesktopConfig {
         token: next.token,
         operatorToken: next.operatorToken || undefined,
         agentToken: next.agentToken || undefined,
+        agentId: next.agentId || undefined,
         roomName: next.roomName || next.roomCode,
         role: next.role,
       },

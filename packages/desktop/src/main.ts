@@ -322,6 +322,7 @@ function registerIpcHandlers() {
             token: z.string().max(256),
             operatorToken: z.string().max(256).optional(),
             agentToken: z.string().max(256).optional(),
+            agentId: SafeCliTokenSchema.optional(),
             roomName: z.string().max(120),
             role: z.enum(['host', 'guest']),
           })

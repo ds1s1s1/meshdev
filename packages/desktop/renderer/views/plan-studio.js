@@ -43,14 +43,14 @@ window.PlanStudioView = {
                               ${(s.expectedFiles || []).length ? `<div class="small muted mono">${esc(s.expectedFiles.join(', '))}</div>` : ''}
                             </div>
                             <div class="slice-controls">
-                              <select class="compact-sel" data-slice-field="assignee" data-plan="${esc(plan.id)}" data-slice="${esc(s.id)}">
+                              <select class="compact-sel" data-slice-field="assignee" aria-label="${isEn ? 'Assignee' : 'المسؤول'}" data-plan="${esc(plan.id)}" data-slice="${esc(s.id)}">
                                 <option value="">${isEn ? 'Unassigned' : 'غير مخصص'}</option>
                                 ${agents.map((a) => `<option value="${esc(a.agentId)}" ${s.assignee === a.agentId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
                               </select>
-                              <select class="compact-sel" data-slice-field="model" data-plan="${esc(plan.id)}" data-slice="${esc(s.id)}">
+                              <select class="compact-sel" data-slice-field="model" aria-label="${isEn ? 'Model' : 'النموذج'}" data-plan="${esc(plan.id)}" data-slice="${esc(s.id)}">
                                 ${models.map((m) => `<option value="${esc(m.id)}" ${selectedModel === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}
                               </select>
-                              <select class="compact-sel" data-slice-field="effort" data-plan="${esc(plan.id)}" data-slice="${esc(s.id)}">
+                              <select class="compact-sel" data-slice-field="effort" aria-label="${isEn ? 'Effort' : 'الجهد'}" data-plan="${esc(plan.id)}" data-slice="${esc(s.id)}">
                                 ${modelSpec.efforts.map((ef) => `<option value="${esc(ef)}" ${selectedEffort === ef ? 'selected' : ''}>${esc(ef)}</option>`).join('')}
                               </select>
                             </div>
@@ -106,7 +106,7 @@ window.PlanStudioView = {
             })
             .join('');
 
-    root.innerHTML = `
+    ctx.setHtml(root, `
       <div class="page-head">
         <h1>${isEn ? 'Plan Studio & Shared Missions' : 'استوديو الطلبات والخطط المشتركة'}</h1>
         <p class="muted">${isEn ? 'Describe your goal once — Antigravity and Claude Code teammates split slices, pick models, and sign off before writing code.' : 'أرسل فكرتك بالعربي — يتوزع Antigravity وأخوياك على Claude ويرجعون لك بخطة قابلة للتعديل قبل كتابة أي سطر كود.'}</p>
@@ -128,7 +128,7 @@ window.PlanStudioView = {
       </div>
 
       <div class="stack" style="margin-top:4px">${planCards}</div>
-    `;
+    `);
 
     root.querySelectorAll('[data-tpl-prompt]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -225,6 +225,8 @@ window.PlanStudioView = {
             method: 'POST',
             body: JSON.stringify({ note, authorName: state.owner || 'Operator' }),
           });
+          const sent = root.querySelector(`[data-revise-input="${CSS.escape(planId)}"]`);
+          if (sent) sent.value = '';
           toast(isEn ? 'Revision sent to the squad!' : 'تم إرسال طلب التعديل للفريق!');
         } catch (err) {
           toast(err.message);

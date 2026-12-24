@@ -177,6 +177,13 @@ test('settings are saved with encrypted tokens and read back unchanged', () => {
   assert.equal(cfg.savedRooms[0].token, 'سر-token');
 });
 
+test('a saved room remembers the seat that its token belongs to', () => {
+  saveConfig({ role: 'guest', hubUrl: 'http://127.0.0.1:18200', roomCode: 'MSH-2', token: 'join', agentToken: 'seat', agentId: 'claude-omar' });
+  const room = loadConfig().savedRooms.find((r) => r.roomCode === 'MSH-2');
+  assert.equal(room.agentId, 'claude-omar');
+  assert.equal(room.agentToken, 'seat');
+});
+
 test('a damaged settings file is kept as a copy before new settings replace it', () => {
   const file = path.join(userData, 'meshdev-desktop.json');
   const damaged = fs.readFileSync(file, 'utf8').slice(0, 200);
