@@ -190,7 +190,6 @@ The answer holds the room code, the `secret` for teammates, and the `operatorSec
 ### Running Tests
 
 ```powershell
-npm run build
 npm test
 ```
 

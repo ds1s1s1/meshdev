@@ -25,6 +25,7 @@ const actions = {
       webPreferences: { preload: desktop ? preload : undefined, contextIsolation: true, sandbox: true, backgroundThrottling: false },
     });
     win.errors = errors;
+    win.webContents.on('render-process-gone', () => app.exit(1));
     win.webContents.on('console-message', (event) => event.level === 'error' && errors.push(event.message));
     await win.loadURL(url);
   },
@@ -48,6 +49,9 @@ app.whenReady().then(() => {
     }
   });
   process.send({ ready: true });
+}).catch((err) => {
+  console.error(err);
+  app.exit(1);
 });
 app.on('window-all-closed', () => {});
 process.on('disconnect', () => app.exit(0));

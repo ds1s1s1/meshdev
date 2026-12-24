@@ -60,11 +60,15 @@ before(async () => {
   electron = spawn(
     binary,
     [path.join(root, 'tests/browser-driver.cjs'), path.join(root, 'packages/desktop/dist/preload.cjs'), path.join(hub.dir, 'electron')],
-    { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true }
+    { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], windowsHide: true }
   );
   await new Promise((resolve, reject) => {
     electron.once('error', reject);
-    electron.once('exit', (code) => reject(new Error(`Electron stopped with code ${code}`)));
+    electron.once('exit', (code) => {
+      const stopped = new Error(`Electron stopped with code ${code}`);
+      reject(stopped);
+      for (const request of waiting.values()) request.reject(stopped);
+    });
     electron.on('message', ({ ready, id, result, error }) => {
       if (ready) return resolve();
       const { resolve: ok, reject: fail } = waiting.get(id);
