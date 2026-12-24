@@ -40,6 +40,7 @@ try {
       Authorization: `Bearer ${ROOM_TOKEN}`,
     },
     body: JSON.stringify({ agentId: AGENT_ID, paths: staged }),
+    signal: AbortSignal.timeout(3000),
   });
 
   if (!res.ok) {

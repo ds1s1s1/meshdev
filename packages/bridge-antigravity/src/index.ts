@@ -26,6 +26,7 @@ function requireConfig() {
 async function hubFetch(path: string, init: RequestInit = {}): Promise<unknown> {
   requireConfig();
   const res = await fetch(`${HUB_URL}${path}`, {
+    signal: AbortSignal.timeout(30_000),
     ...init,
     headers: {
       'Content-Type': 'application/json',
@@ -202,6 +203,9 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
                 title: args.title,
                 description: args.description,
                 blockedBy: args.blockedBy ?? [],
+                expectedFiles: args.expectedFiles,
+                assignedModel: args.assignedModel,
+                assignedEffort: args.assignedEffort,
                 createdBy: AGENT_ID,
               }),
             })
@@ -411,6 +415,8 @@ async function main() {
     closing = true;
     if (reconnectTimer) clearTimeout(reconnectTimer);
     if (ws) ws.close();
+    // An open mesh_wait would keep the process alive for up to five minutes after the agent is gone.
+    setTimeout(() => process.exit(0), 500).unref();
   };
   process.on('SIGINT', cleanup);
   process.on('SIGTERM', cleanup);
