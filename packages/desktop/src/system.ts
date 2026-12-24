@@ -60,6 +60,26 @@ function firstLine(output: string): string {
   return (output.split(/\r?\n/).find((l) => l.trim().length > 0)?.trim() || 'installed').slice(0, 80);
 }
 
+/**
+ * Full paths of a program in PATH, `.exe` first. Not done with `where.exe`, because its output
+ * is not Unicode and breaks folders such as `C:\\Users\\ياسر`.
+ */
+export function findOnPath(name: string): string[] {
+  const dirs = (process.env.PATH || '')
+    .split(path.delimiter)
+    .map((d) => d.replace(/"/g, '').trim())
+    .filter((d) => path.isAbsolute(d));
+  const isFile = (file: string) => {
+    try {
+      // lstat also finds the app aliases in WindowsApps, which existsSync does not report.
+      return !fs.lstatSync(file).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  return ['.exe', '.cmd', '.bat'].flatMap((ext) => dirs.map((d) => path.join(d, name + ext)).filter(isFile));
+}
+
 async function checkTool(cmd: string, args: string[] = ['--version']): Promise<ToolStatus> {
   const direct = await safeExecFile(cmd, args, 3000);
   if (direct.ok) {
@@ -67,32 +87,13 @@ async function checkTool(cmd: string, args: string[] = ['--version']): Promise<T
   }
 
   if (process.platform === 'win32') {
-    const found = await safeExecFile('where.exe', [cmd], 2500, process.env.SystemRoot || undefined);
-    if (!found.ok) {
-      return { installed: false, version: '' };
-    }
-    const candidates = found.output
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (candidates.length === 0) {
-      return { installed: false, version: '' };
-    }
-
-    const exePath = candidates.find((p) => /\.exe$/i.test(p));
-    if (exePath) {
-      const res = await safeExecFile(exePath, args, 3000);
-      return { installed: true, version: res.ok ? firstLine(res.output) : 'installed' };
-    }
-
-    const shimPath = candidates.find((p) => /\.(cmd|bat)$/i.test(p));
-    if (shimPath) {
-      // Run .cmd/.bat via cmd.exe to avoid Node 22+ synchronous spawn EINVAL (CVE-2024-27980).
-      const res = await safeExecFile('cmd.exe', ['/d', '/c', shimPath, ...args], 3000);
-      return { installed: true, version: res.ok ? firstLine(res.output) : 'installed' };
-    }
-
-    return { installed: true, version: 'installed' };
+    const [toolPath] = findOnPath(cmd);
+    if (!toolPath) return { installed: false, version: '' };
+    const res = /\.exe$/i.test(toolPath)
+      ? await safeExecFile(toolPath, args, 3000)
+      : // Run .cmd/.bat via cmd.exe to avoid Node 22+ synchronous spawn EINVAL (CVE-2024-27980).
+        await safeExecFile('cmd.exe', ['/d', '/c', toolPath, ...args], 3000);
+    return { installed: true, version: res.ok ? firstLine(res.output) : 'installed' };
   }
 
   return { installed: false, version: '' };
