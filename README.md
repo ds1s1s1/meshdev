@@ -146,7 +146,7 @@ npm run pack:win --workspace=@meshdev/desktop
 
 Packaged outputs are placed in `packages/desktop/release/`:
 - `win-unpacked/MeshDev.exe`
-- `MeshDev-0.1.0-Portable.exe`
+- `MeshDev-0.1.1-Portable.exe`
 
 Closing the window keeps MeshDev running in the notification area, so the Hub and your agent stay connected. Right-click its icon to quit.
 

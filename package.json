@@ -1,6 +1,6 @@
 {
   "name": "meshdev",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-terminal desktop studio connecting 1 Antigravity lead with 3-5+ Claude Code teammates via official subscriptions — no API keys, shared Plan Studio, file locks, visual Git diff & safe merge.",
   "license": "MIT",
   "homepage": "https://github.com/ds1s1s1/meshdev",

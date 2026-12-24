@@ -103,7 +103,7 @@ function isRelevantEvent(ev: WsEvent): boolean {
 }
 
 const server = new Server(
-  { name: 'meshdev-bridge-antigravity', version: '0.1.0' },
+  { name: 'meshdev-bridge-antigravity', version: '0.1.1' },
   { capabilities: { tools: {} } }
 );
 
