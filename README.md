@@ -10,7 +10,7 @@
 
   <p>
     <img src="https://img.shields.io/badge/Electron-45.8.2-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron 45.8.2" />
-    <img src="https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 22+" />
+    <img src="https://img.shields.io/badge/Node.js-22.15%2B-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 22.15+" />
     <img src="https://img.shields.io/badge/Protocol-MCP_Streamable_HTTP-5EA6FF?style=flat-square" alt="MCP Protocol" />
     <img src="https://img.shields.io/badge/Zero--API-Official_Subscriptions-38D399?style=flat-square" alt="Zero-API" />
     <img src="https://img.shields.io/badge/Platform-Windows_x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows x64" />
@@ -148,7 +148,9 @@ Packaged outputs are placed in `packages/desktop/release/`:
 - `win-unpacked/MeshDev.exe`
 - `MeshDev-0.1.0-Portable.exe`
 
-> **Note:** Use `npm` workspaces (built-in `node:sqlite` requires Node 22+ and zero native compilation — no `better-sqlite3` or C++ build tools needed).
+Closing the window keeps MeshDev running in the notification area, so the Hub and your agent stay connected. Right-click its icon to quit.
+
+> **Note:** Use `npm` workspaces and Node 22.15 or newer (built-in `node:sqlite`, zero native compilation — no `better-sqlite3` or C++ build tools needed).
 
 ### Option B — Run Standalone Hub Only
 
@@ -158,13 +160,24 @@ npm run build
 npm run start:hub
 ```
 
-Open `http://127.0.0.1:3847` to access the built-in Web UI.
+Open `http://127.0.0.1:3847` to access the built-in Web UI. Rooms can be created without a password only from the same computer, unless `MESHDEV_ADMIN_SECRET` is set.
 
 ### Option C — Docker Compose (Optional VPS)
 
 ```bash
 docker compose up -d --build
 ```
+
+Requests reach the container from outside, so the browser page cannot create rooms there. Set `MESHDEV_ADMIN_SECRET` in `docker-compose.yml` and create the room with:
+
+```bash
+curl -X POST http://127.0.0.1:3847/api/rooms \
+  -H "Authorization: Bearer <your admin secret>" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "My project"}'
+```
+
+The answer holds the room code, the `secret` for teammates, and the `operatorSecret` for you. Join in the browser with the room code and your `operatorSecret`.
 
 ### Connecting Remote Teammates
 
@@ -181,7 +194,7 @@ npm run build
 npm test
 ```
 
-The end-to-end suite verifies **29/29** scenarios including Hub REST/WS, SQLite FTS5 search, Credit Guard, TTL file locks, evidence-gated Task DAG, self-approval rejection, Streamable HTTP `/mcp` (11 tools), Claude `stdio` channel push, `PreToolUse` lock hook, Magic Invite codec, Plan Studio workflow, round-robin review, merge queue, decision log, Eco context mode, emergency stop, webhooks, offline QR SVG generation, and security hardening checks (Origin/CORS/proxy isolation, masked secret round-trip, linear glob & UNC ban, IPv6/DNS-pinned SSRF guards, strict CLI tokens, atomic plan approvals, operator/agent/join token isolation, single-use WS tickets, and bound-agent artifact enforcement).
+The tests use temporary folders, local servers, a fake `claude` program and hidden windows. They need no account and never start a real agent. They cover the Hub (REST, WebSocket, MCP, tokens, tasks, plans, locks, webhooks), both bridges and their hooks, Git actions on real temporary repositories, the agent runner, project setup and saved settings, and both interfaces in Arabic and English.
 
 ---
 
@@ -215,7 +228,7 @@ MeshDev enforces strict Electron v1 fuses and renderer isolation on every packag
 - **ربط سهل عن بُعد:** كود دعوة سحري (`MESH1:...`) و **QR Code أوفلاين** عبر **Tailscale** أو **Cloudflare Tunnel**.
 - **طبيب الاتصال (Connection Doctor):** فحص شامل بضغطة زر للخادم، الرمز، Git، الأدوات، وملف `.mcp.json`.
 
-> **الخصوصية والنسخة الحالية:** هذا المستودع خاص حالياً خلال مرحلة الاختبار الداخلي مع الفريق، وجاهز للتحويل إلى عام فور الاستقرار على الإصدار الأول الكامل.
+> **ملاحظة:** إغلاق النافذة يُبقي MeshDev يعمل بجانب الساعة حتى لا ينقطع الخادم أو المساعد. للخروج نهائيًا اضغط على أيقونته بالزر الأيمن.
 
 ---
 
