@@ -30,7 +30,7 @@
     "start:hub": "node packages/hub/dist/index.js",
     "dev:desktop": "npm run build && npm run start --workspace=@meshdev/desktop",
     "build:exe": "npm run build && npm run pack:win --workspace=@meshdev/desktop",
-    "test": "node --test tests/e2e.test.mjs"
+    "test": "node --import tsx --test \"tests/*.test.mjs\""
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

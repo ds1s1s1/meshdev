@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 
+// Windows would otherwise start a git.exe that lies in the project folder.
+process.env.NoDefaultCurrentDirectoryInExePath = '1';
+
 if (process.env.MESHDEV_BYPASS_GUARD === '1') {
   process.exit(0);
 }
