@@ -133,16 +133,33 @@ export async function detectSystemInfo(): Promise<SystemInfo> {
   };
 }
 
+/** Throws when the file has content that is not a JSON object: writing it back would delete the user's settings. */
 function readJsonObject(filePath: string): Record<string, unknown> {
+  if (!fs.existsSync(filePath)) return {};
+  const text = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+  if (!text.trim()) return {};
+  let parsed: unknown;
   try {
-    if (!fs.existsSync(filePath)) return {};
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {};
+    parsed = JSON.parse(text);
   } catch {
-    return {};
+    // reported below
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${filePath} is not valid JSON. Correct or delete the file, then try again.`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+/** The files below hold room tokens. Agents run `git add -A`, so keep them out of commits in this clone. */
+function hideTokenFilesFromGit(projectDir: string): void {
+  const infoDir = path.join(projectDir, '.git', 'info');
+  if (!fs.existsSync(path.join(projectDir, '.git', 'HEAD'))) return;
+  const excludePath = path.join(infoDir, 'exclude');
+  const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+  const missing = ['/.mcp.json', '/.claude/settings.local.json'].filter((l) => !existing.split(/\r?\n/).includes(l));
+  if (missing.length === 0) return;
+  fs.mkdirSync(infoDir, { recursive: true });
+  fs.appendFileSync(excludePath, `${existing && !existing.endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n`, 'utf8');
 }
 
 export interface SetupClaudeOptions {
@@ -208,6 +225,7 @@ export function setupClaudeProject(opts: SetupClaudeOptions): SetupActionResult[
   }
 
   mcpJson.mcpServers = servers;
+  hideTokenFilesFromGit(resolvedDir);
   fs.writeFileSync(mcpPath, JSON.stringify(mcpJson, null, 2), 'utf8');
   results.push({
     file: '.mcp.json',
@@ -395,6 +413,11 @@ export interface TunnelHandle {
   getUrl: () => string | null;
 }
 
+/** The public address in a cloudflared log line, or null. Its error lines name api.trycloudflare.com. */
+export function findTunnelUrl(line: string): string | null {
+  return /https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/i.exec(line)?.[0] ?? null;
+}
+
 export function startCloudflareTunnel(
   port: number,
   onUrl: (url: string) => void,
@@ -421,10 +444,10 @@ export function startCloudflareTunnel(
       const trimmed = line.trim();
       if (!trimmed) continue;
       onLog(trimmed);
-      const match = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i.exec(trimmed);
-      if (match && !publicUrl) {
-        publicUrl = match[0];
-        onUrl(publicUrl);
+      const url = findTunnelUrl(trimmed);
+      if (url && !publicUrl) {
+        publicUrl = url;
+        onUrl(url);
       }
     }
   };
