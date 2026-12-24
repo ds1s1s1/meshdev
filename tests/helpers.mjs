@@ -45,6 +45,7 @@ export async function startTestHub(options = {}) {
         return res.json.agentToken;
       },
       get: (suffix = '', token = operator) => api(base + suffix, { token }),
+      kick: (agentId) => api(`${base}/agents/${agentId}`, { method: 'DELETE', token: operator }),
       post: (suffix, body = {}, token = operator) => api(base + suffix, { method: 'POST', token, body }),
     };
   };
