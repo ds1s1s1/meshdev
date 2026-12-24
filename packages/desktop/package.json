@@ -47,6 +47,15 @@
       {
         "from": "resources/bridges",
         "to": "bridges"
+      },
+      {
+        "from": "../web-ui",
+        "to": "web-ui",
+        "filter": ["*.html", "*.css", "*.js"]
+      },
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
       }
     ],
     "win": {

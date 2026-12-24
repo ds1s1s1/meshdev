@@ -123,21 +123,21 @@
               <path id="path-hub-s3" class="topo-path guest-path" d="M 268 118 C 296 118, 296 140, 322 140" stroke="url(#topoC2)" stroke-width="2" fill="none" stroke-linecap="round" />
               <path id="path-hub-s4" class="topo-path guest-path" d="M 268 130 C 296 130, 294 192, 322 192" stroke="url(#topoC2)" stroke-width="2" fill="none" stroke-linecap="round" />
 
-              <!-- Animated signal pulses -->
-              <circle class="topo-pulse" cx="-20" cy="-20" r="3" fill="#A8D5FF">
-                <animateMotion dur="2.6s" repeatCount="indefinite" path="M 108 113 L 176 113" />
+              <!-- Signal pulses. They stop after two rounds: an endless animation redraws the window at full speed all day. -->
+              <circle class="topo-pulse" cx="0" cy="0" r="3" fill="#A8D5FF">
+                <animateMotion dur="2.6s" repeatCount="2" fill="freeze" path="M 108 113 L 176 113" />
               </circle>
-              <circle class="topo-pulse" cx="-20" cy="-20" r="2.6" fill="#FFD2AA">
-                <animateMotion dur="2.4s" repeatCount="indefinite" begin="0.2s" path="M 268 96 C 296 96, 294 34, 322 34" />
+              <circle class="topo-pulse" cx="0" cy="0" r="2.6" fill="#FFD2AA">
+                <animateMotion dur="2.4s" repeatCount="2" fill="freeze" begin="-0.2s" path="M 268 96 C 296 96, 294 34, 322 34" />
               </circle>
-              <circle class="topo-pulse" cx="-20" cy="-20" r="2.6" fill="#FFD2AA">
-                <animateMotion dur="2.9s" repeatCount="indefinite" begin="0.7s" path="M 268 108 C 296 108, 296 86, 322 86" />
+              <circle class="topo-pulse" cx="0" cy="0" r="2.6" fill="#FFD2AA">
+                <animateMotion dur="2.9s" repeatCount="2" fill="freeze" begin="-0.7s" path="M 268 108 C 296 108, 296 86, 322 86" />
               </circle>
-              <circle class="topo-pulse" cx="-20" cy="-20" r="2.6" fill="#FFD2AA">
-                <animateMotion dur="2.5s" repeatCount="indefinite" begin="1.1s" path="M 268 118 C 296 118, 296 140, 322 140" />
+              <circle class="topo-pulse" cx="0" cy="0" r="2.6" fill="#FFD2AA">
+                <animateMotion dur="2.5s" repeatCount="2" fill="freeze" begin="-1.1s" path="M 268 118 C 296 118, 296 140, 322 140" />
               </circle>
-              <circle class="topo-pulse" cx="-20" cy="-20" r="2.6" fill="#FFD2AA">
-                <animateMotion dur="3.1s" repeatCount="indefinite" begin="0.5s" path="M 268 130 C 296 130, 294 192, 322 192" />
+              <circle class="topo-pulse" cx="0" cy="0" r="2.6" fill="#FFD2AA">
+                <animateMotion dur="3.1s" repeatCount="2" fill="freeze" begin="-0.5s" path="M 268 130 C 296 130, 294 192, 322 192" />
               </circle>
 
               <!-- Antigravity Lead Card -->

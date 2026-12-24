@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, screen, shell, Tray } from 'electron';
 import { z } from 'zod';
 import { startHubServer, type HubHandle } from '../../hub/src/server.js';
 import { decodeInviteCode, encodeInviteCode, RoomModeSchema, SafeCliTokenSchema } from '@meshdev/protocol';
@@ -50,6 +50,7 @@ const RENDERER_MIME_TYPES: Record<string, string> = {
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let hubHandle: HubHandle | null = null;
+let hubStarting: Promise<HubHandle> | null = null;
 let tunnelHandle: TunnelHandle | null = null;
 let runner: AgentRunnerController | null = null;
 let isQuitting = false;
@@ -86,6 +87,10 @@ function getBridgesDir(): string {
     }
   }
   return path.join(__dirname, '..', 'resources', 'bridges');
+}
+
+function getWebUiDir(): string {
+  return app.isPackaged ? path.join(process.resourcesPath, 'web-ui') : path.join(__dirname, '..', '..', 'web-ui');
 }
 
 function getRendererDir(): string {
@@ -154,11 +159,13 @@ async function cleanup() {
 }
 
 function createWindow(showOnReady = true): BrowserWindow {
+  // A 1366x768 laptop at 125% has only about 1090x570 left for windows.
+  const workArea = screen.getPrimaryDisplay().workAreaSize;
   const win = new BrowserWindow({
-    width: 1400,
-    height: 880,
-    minWidth: 1020,
-    minHeight: 680,
+    width: Math.min(1400, workArea.width),
+    height: Math.min(880, workArea.height),
+    minWidth: Math.min(900, workArea.width),
+    minHeight: Math.min(560, workArea.height),
     frame: false,
     show: false,
     backgroundColor: '#0E1013',
@@ -206,32 +213,53 @@ function setupTray() {
   if (!fs.existsSync(iconFile)) return;
   try {
     tray = new Tray(iconFile);
-    tray.setToolTip('MeshDev V2 — Antigravity × Claude Squad');
-    tray.setContextMenu(
-      Menu.buildFromTemplate([
-        {
-          label: 'إظهار MeshDev',
-          click: () => {
-            mainWindow?.show();
-            mainWindow?.focus();
+    tray.setToolTip('MeshDev');
+    // Built on every click so that it follows the language of the app.
+    tray.on('right-click', () => {
+      const isEn = loadConfig().lang === 'en';
+      tray?.popUpContextMenu(
+        Menu.buildFromTemplate([
+          {
+            label: isEn ? 'Show MeshDev' : 'إظهار MeshDev',
+            click: () => {
+              mainWindow?.show();
+              mainWindow?.focus();
+            },
           },
-        },
-        { type: 'separator' },
-        {
-          label: 'إغلاق نهائي',
-          click: () => {
-            isQuitting = true;
-            app.quit();
+          { type: 'separator' },
+          {
+            label: isEn ? 'Quit' : 'إنهاء البرنامج',
+            click: () => {
+              isQuitting = true;
+              app.quit();
+            },
           },
-        },
-      ])
-    );
+        ])
+      );
+    });
     tray.on('double-click', () => {
       mainWindow?.show();
       mainWindow?.focus();
     });
   } catch {
     tray = null;
+  }
+}
+
+/** Two quick clicks must not start two hubs on the same port. */
+async function ensureHub(port: number, host: string): Promise<HubHandle> {
+  if (hubHandle) return hubHandle;
+  hubStarting ??= startHubServer({
+    port,
+    host,
+    dbPath: path.join(app.getPath('userData'), 'data', 'meshdev.sqlite'),
+    webUiDir: getWebUiDir(),
+  });
+  try {
+    hubHandle = await hubStarting;
+    return hubHandle;
+  } finally {
+    hubStarting = null;
   }
 }
 
@@ -318,26 +346,12 @@ function registerIpcHandlers() {
       .object({ port: z.number().int().min(0).max(65535).optional(), bindAll: z.boolean().optional() })
       .parse(rawOpts ?? {});
 
-    if (hubHandle) {
-      return {
-        running: true,
-        port: hubHandle.port,
-        host: hubHandle.host,
-        url: hubHandle.url,
-        tunnelUrl: tunnelHandle?.getUrl() ?? null,
-      };
-    }
-    const dbPath = path.join(app.getPath('userData'), 'data', 'meshdev.sqlite');
-    hubHandle = await startHubServer({
-      port: parsed.port ?? 3847,
-      host: parsed.bindAll === true ? '0.0.0.0' : '127.0.0.1',
-      dbPath,
-    });
+    const hub = await ensureHub(parsed.port ?? 3847, parsed.bindAll === true ? '0.0.0.0' : '127.0.0.1');
     return {
       running: true,
-      port: hubHandle.port,
-      host: hubHandle.host,
-      url: hubHandle.url,
+      port: hub.port,
+      host: hub.host,
+      url: hub.url,
       tunnelUrl: tunnelHandle?.getUrl() ?? null,
     };
   });
@@ -363,12 +377,9 @@ function registerIpcHandlers() {
       })
       .parse(rawOpts ?? {});
 
-    if (!hubHandle) {
-      const dbPath = path.join(app.getPath('userData'), 'data', 'meshdev.sqlite');
-      hubHandle = await startHubServer({ port: 3847, host: '127.0.0.1', dbPath });
-    }
-    const created = hubHandle.engine.createRoom(parsed);
-    return { ...created, hubUrl: hubHandle.url, port: hubHandle.port };
+    const hub = await ensureHub(3847, '127.0.0.1');
+    const created = hub.engine.createRoom(parsed);
+    return { ...created, hubUrl: hub.url, port: hub.port };
   });
 
   ipcMain.handle('invite:encode', (_ev, rawPayload) => {
@@ -465,7 +476,7 @@ function registerIpcHandlers() {
 
   ipcMain.handle('dialog:pick-folder', async () => {
     const result = await dialog.showOpenDialog(mainWindow ?? undefined!, {
-      title: 'اختر مجلد المشروع',
+      title: loadConfig().lang === 'en' ? 'Choose the project folder' : 'اختر مجلد المشروع',
       properties: ['openDirectory', 'createDirectory'],
     });
     if (result.canceled || result.filePaths.length === 0) return null;
@@ -593,10 +604,13 @@ function registerIpcHandlers() {
 
 async function runSmokeTest() {
   const tempDb = path.join(app.getPath('temp'), `meshdev-smoke-${Date.now()}.sqlite`);
-  const smokeHub = await startHubServer({ port: 0, host: '127.0.0.1', dbPath: tempDb });
+  const smokeHub = await startHubServer({ port: 0, host: '127.0.0.1', dbPath: tempDb, webUiDir: getWebUiDir() });
   try {
     const healthRes = await fetch(`${smokeHub.url}/health`);
     if (!healthRes.ok) throw new Error(`Health check failed: ${healthRes.status}`);
+    const consoleRes = await fetch(smokeHub.url);
+    if (!consoleRes.ok) throw new Error(`Browser console is missing: ${consoleRes.status}`);
+    if (!fs.existsSync(getIconPath())) throw new Error('Tray icon is missing');
 
     const created = smokeHub.engine.createRoom({ name: 'Smoke V2 Room', mode: 'plan', turnBudget: 8 });
     const invite = encodeInviteCode({
@@ -737,6 +751,7 @@ app.on('before-quit', (event) => {
   }
 });
 
+// With a tray icon the window is only hidden, so this runs when there is no way left to reach the app.
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin' && isQuitting) app.quit();
+  if (!IS_SMOKE_TEST) app.quit();
 });
