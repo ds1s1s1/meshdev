@@ -30,6 +30,53 @@
       no_tasks: 'لا توجد مهام بعد.',
       no_messages: 'ابدأ بإرسال توجيه بشري أو ربط الوكلاء.',
       release: 'فك القفل',
+      active: 'نشطة',
+      paused: 'متوقفة مؤقتًا',
+      awaiting_approval: 'بانتظار موافقتك',
+      stopped: 'إيقاف طارئ',
+      online: 'متصل',
+      offline: 'غير متصل',
+      exclusive: 'حجز كامل',
+      shared: 'حجز مشترك',
+      proposal: 'اقتراح خطة',
+      decision: 'قرار معتمد',
+      question: 'سؤال',
+      handoff: 'تسليم كود',
+      review: 'مراجعة',
+      blocker: 'تنبيه',
+      status: 'تحديث',
+      human_directive: 'توجيه',
+      backlog: 'بانتظار',
+      ready: 'جاهزة',
+      claimed: 'قيد التنفيذ',
+      in_review: 'تحت المراجعة',
+      changes_requested: 'تعديل مطلوب',
+      done: 'مكتملة',
+      waits_for: 'تنتظر',
+      used_of: 'من',
+      minutes: 'د',
+      everyone: 'للجميع',
+      copy: 'نسخ',
+      copied: 'تم النسخ',
+      mode_plan: 'التخطيط المشترك (Plan)',
+      mode_divide: 'تقسيم المهام (Divide & Conquer)',
+      mode_critic: 'بناء ومراجعة (Builder + Critic)',
+      mode_dag: 'مراحل متسلسلة (DAG)',
+      ph_room: 'مثال: صفحة الدخول ولوحة التحكم',
+      ph_search: 'ابحث في الرسائل...',
+      ph_directive: 'اكتب توجيهًا يصل للوكلاء فورًا...',
+      ph_task: 'عنوان مهمة جديدة...',
+      ph_deps: 'تنتظر: T1, T2',
+      connection: 'حالة الاتصال',
+      add_turns: 'إضافة 5 تبادلات',
+      other_lang: 'Switch to English',
+      clear_search: 'مسح البحث',
+      recipient: 'المستلم',
+      close: 'إغلاق',
+      stop_alert: 'تم تفعيل الإيقاف الطارئ لجميع الوكلاء.',
+      need_code: 'أدخل كود الغرفة ورمزها.',
+      need_operator: 'دخولك للمشاهدة فقط. التحكم بالغرفة عند المضيف.',
+      no_hub: 'تعذر الوصول إلى الخادم. تأكد أن جهاز المضيف يعمل.',
     },
     en: {
       landing_desc: 'Shared War Room for Antigravity and Claude Code — zero API keys, subscription-first.',
@@ -61,6 +108,53 @@
       no_tasks: 'No tasks yet.',
       no_messages: 'Send a human directive or connect agents to begin.',
       release: 'Release',
+      active: 'Active',
+      paused: 'Paused',
+      awaiting_approval: 'Needs your approval',
+      stopped: 'Emergency stop',
+      online: 'online',
+      offline: 'offline',
+      exclusive: 'exclusive',
+      shared: 'shared',
+      proposal: 'Proposal',
+      decision: 'Decision',
+      question: 'Question',
+      handoff: 'Handoff',
+      review: 'Review',
+      blocker: 'Blocker',
+      status: 'Status',
+      human_directive: 'Directive',
+      backlog: 'Blocked',
+      ready: 'Ready',
+      claimed: 'In progress',
+      in_review: 'In review',
+      changes_requested: 'Needs edits',
+      done: 'Done',
+      waits_for: 'Waits for',
+      used_of: '/',
+      minutes: 'm',
+      everyone: 'Everyone',
+      copy: 'Copy',
+      copied: 'Copied',
+      mode_plan: 'Joint planning (Plan)',
+      mode_divide: 'Split the tasks (Divide & Conquer)',
+      mode_critic: 'Build and review (Builder + Critic)',
+      mode_dag: 'Ordered stages (DAG)',
+      ph_room: 'Example: login page and dashboard',
+      ph_search: 'Search messages...',
+      ph_directive: 'Write a directive that reaches the agents at once...',
+      ph_task: 'New task title...',
+      ph_deps: 'Waits for: T1, T2',
+      connection: 'Connection',
+      add_turns: 'Add 5 turns',
+      other_lang: 'التبديل إلى العربية',
+      clear_search: 'Clear search',
+      recipient: 'Recipient',
+      close: 'Close',
+      stop_alert: 'Emergency stop is on for all agents.',
+      need_code: 'Enter the room code and its token.',
+      need_operator: 'You are viewing only. The host controls this room.',
+      no_hub: 'The hub cannot be reached. Check that the host computer is on.',
     },
   };
 
@@ -80,6 +174,9 @@
     reconnectTimer: null,
   };
 
+  // The full history stays in the hub and can be searched.
+  const MAX_MESSAGES = 400;
+
   const $ = (id) => document.getElementById(id);
 
   function t(key) {
@@ -93,6 +190,11 @@
     document.querySelectorAll('[data-i18n]').forEach((el) => {
       const k = el.getAttribute('data-i18n');
       if (k) el.textContent = t(k);
+    });
+    document.querySelectorAll('[data-i18n-ph]').forEach((el) => (el.placeholder = t(el.getAttribute('data-i18n-ph'))));
+    document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+      el.title = t(el.getAttribute('data-i18n-title'));
+      el.setAttribute('aria-label', el.title);
     });
     updatePauseButton();
     renderAll();
@@ -120,9 +222,13 @@
     const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
     const tok = activeAuthToken();
     if (tok) headers.Authorization = `Bearer ${tok}`;
-    const res = await fetch(path, { ...options, headers });
+    const res = await fetch(path, { ...options, headers }).catch(() => {
+      throw new Error(t('no_hub'));
+    });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      // People who joined with the shared room token can read, not control.
+      if (res.status === 403 && state.room && !state.operatorToken) throw new Error(t('need_operator'));
       throw new Error(data.error || `HTTP ${res.status}`);
     }
     return data;
@@ -158,7 +264,7 @@
   function applySnapshot(snap) {
     state.room = snap.room;
     state.agents = snap.agents || [];
-    state.messages = snap.messages || [];
+    state.messages = (snap.messages || []).slice(-MAX_MESSAGES);
     state.tasks = snap.tasks || [];
     state.locks = snap.locks || [];
     state.artifacts = snap.artifacts || [];
@@ -177,14 +283,14 @@
     const used = state.room.turnsUsed;
     const budget = Math.max(1, state.room.turnBudget);
     const pct = Math.min(100, Math.round((used / budget) * 100));
-    $('budget-text').textContent = `${used} / ${state.room.turnBudget}`;
+    $('budget-text').textContent = `${used} ${t('used_of')} ${state.room.turnBudget}`;
     const bar = $('budget-bar');
     bar.style.width = `${pct}%`;
     bar.classList.toggle('warn', pct >= 80);
 
     const pill = $('room-status-pill');
-    pill.textContent = state.room.status;
-    pill.className = `pill ${state.room.status}`;
+    pill.textContent = t(state.room.emergencyStopped ? 'stopped' : state.room.status);
+    pill.className = `pill ${state.room.emergencyStopped ? 'awaiting_approval' : state.room.status}`;
     updatePauseButton();
   }
 
@@ -200,7 +306,7 @@
           <div class="card">
             <div class="card-title-row">
               <strong>${escapeHtml(a.name)}</strong>
-              <span class="tag ${a.status === 'online' ? 'online' : ''}">${escapeHtml(a.status)}</span>
+              <span class="tag ${a.status === 'online' ? 'online' : ''}">${escapeHtml(t(a.status))}</span>
             </div>
             <div class="muted small">${escapeHtml(a.runtime)} · ${escapeHtml(a.owner)} · ${escapeHtml(a.role)}</div>
             ${a.gitBranch ? `<div class="mono small" style="margin-top:4px;color:var(--accent)">⎇ ${escapeHtml(a.gitBranch)}${a.gitCommit ? ` @ ${escapeHtml(a.gitCommit.slice(0, 7))}` : ''}</div>` : ''}
@@ -214,19 +320,20 @@
     const sel = $('directive-target');
     const prev = sel.value;
     sel.innerHTML =
-      `<option value="">All</option>` +
+      `<option value="">${escapeHtml(t('everyone'))}</option>` +
       state.agents.map((a) => `<option value="${escapeHtml(a.agentId)}">${escapeHtml(a.name)}</option>`).join('');
-    sel.value = prev;
+    // The chosen agent may have left the room.
+    sel.value = state.agents.some((a) => a.agentId === prev) ? prev : '';
   }
 
   function formatTtl(expiresAt) {
     const ms = new Date(expiresAt).getTime() - Date.now();
-    if (ms <= 0) return 'expired';
-    const min = Math.ceil(ms / 60000);
-    return `${min}m`;
+    return `${Math.ceil(ms / 60000)} ${t('minutes')}`;
   }
 
   function renderLocks() {
+    // The hub drops a lock when its time ends, but sends no event for it.
+    state.locks = state.locks.filter((l) => new Date(l.expiresAt).getTime() > Date.now());
     $('locks-count').textContent = String(state.locks.length);
     const list = $('locks-list');
     if (state.locks.length === 0) {
@@ -241,7 +348,7 @@
             <span class="mono small" style="color:var(--amber)">${escapeHtml(l.pattern)}</span>
             <span class="tag">${escapeHtml(formatTtl(l.expiresAt))}</span>
           </div>
-          <div class="muted small" style="margin-top:4px">${escapeHtml(l.agentId)} · ${escapeHtml(l.mode)}</div>
+          <div class="muted small" style="margin-top:4px">${escapeHtml(l.agentId)} · ${escapeHtml(t(l.mode))}</div>
           <div style="margin-top:6px">
             <button class="btn sm danger" data-release-lock="${escapeHtml(l.id)}">${escapeHtml(t('release'))}</button>
           </div>
@@ -273,13 +380,13 @@
     list.innerHTML = state.artifacts
       .map(
         (a) => `
-        <div class="card" style="cursor:pointer" data-artifact-id="${escapeHtml(a.id)}">
-          <div class="card-title-row">
+        <button type="button" class="card" data-artifact-id="${escapeHtml(a.id)}">
+          <span class="card-title-row">
             <strong>${escapeHtml(a.title)}</strong>
             <span class="tag">${Math.max(1, Math.round(a.sizeBytes / 1024))}KB</span>
-          </div>
-          <div class="muted small">${escapeHtml(a.createdBy)} · ${escapeHtml(a.id)}</div>
-        </div>`
+          </span>
+          <span class="muted small">${escapeHtml(a.createdBy)} · ${escapeHtml(a.id)}</span>
+        </button>`
       )
       .join('');
 
@@ -288,8 +395,16 @@
     });
   }
 
+  // New messages scroll into view only while the user is reading the end of the chat.
+  let followFeed = true;
+  $('messages-feed').addEventListener('scroll', (ev) => {
+    const feed = ev.currentTarget;
+    if (feed.clientHeight && !state.searchResults) followFeed = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+  });
+
   function renderMessages() {
     const feed = $('messages-feed');
+    const readingAt = feed.scrollTop;
     const items = state.searchResults ?? state.messages;
     if (items.length === 0) {
       feed.innerHTML = `<div class="empty">${escapeHtml(t('no_messages'))}</div>`;
@@ -297,21 +412,21 @@
     }
     feed.innerHTML = items
       .map((m) => {
-        const time = new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const time = new Date(m.createdAt).toLocaleTimeString(state.lang === 'ar' ? 'ar-u-nu-latn' : 'en', { hour: '2-digit', minute: '2-digit' });
         const arts = (m.artifactIds || [])
           .map((id) => `<button class="btn sm ghost" data-open-art="${escapeHtml(id)}">📎 ${escapeHtml(id)}</button>`)
           .join('');
         return `
           <div class="msg ${escapeHtml(m.msgType)}">
             <div class="msg-meta">
-              <span class="tag ${escapeHtml(m.msgType)}">${escapeHtml(m.msgType)}</span>
+              <span class="tag ${escapeHtml(m.msgType)}">${escapeHtml(t(m.msgType))}</span>
               <strong>${escapeHtml(m.senderName)}</strong>
               <span class="muted">(${escapeHtml(m.senderOwner)})</span>
               ${m.targetAgent ? `<span class="tag">→ ${escapeHtml(m.targetAgent)}</span>` : ''}
               ${m.taskId ? `<span class="tag">${escapeHtml(m.taskId)}</span>` : ''}
               <span class="muted small" style="margin-inline-start:auto">${escapeHtml(time)}</span>
             </div>
-            <div class="msg-body">${escapeHtml(m.body)}</div>
+            <div class="msg-body" dir="auto">${escapeHtml(m.body)}</div>
             ${arts ? `<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${arts}</div>` : ''}
           </div>`;
       })
@@ -321,7 +436,7 @@
       btn.addEventListener('click', () => openArtifact(btn.getAttribute('data-open-art')));
     });
     if (!state.searchResults) {
-      feed.scrollTop = feed.scrollHeight;
+      feed.scrollTop = followFeed ? feed.scrollHeight : readingAt;
     }
   }
 
@@ -338,10 +453,10 @@
         <div class="card">
           <div class="card-title-row">
             <strong><span class="mono" style="color:var(--accent)">${escapeHtml(tk.id)}</span> ${escapeHtml(tk.title)}</strong>
-            <span class="tag ${escapeHtml(tk.status)}">${escapeHtml(tk.status)}</span>
+            <span class="tag ${escapeHtml(tk.status)}">${escapeHtml(t(tk.status))}</span>
           </div>
           ${tk.description ? `<div class="muted small" style="margin-top:4px">${escapeHtml(tk.description)}</div>` : ''}
-          ${tk.blockedBy?.length ? `<div style="margin-top:5px;display:flex;gap:4px;flex-wrap:wrap">${tk.blockedBy.map((d) => `<span class="tag">blockedBy: ${escapeHtml(d)}</span>`).join('')}</div>` : ''}
+          ${tk.blockedBy?.length ? `<div style="margin-top:5px;display:flex;gap:4px;flex-wrap:wrap">${tk.blockedBy.map((d) => `<span class="tag">${escapeHtml(t('waits_for'))}: ${escapeHtml(d)}</span>`).join('')}</div>` : ''}
           ${tk.assignee ? `<div class="small" style="margin-top:4px">👤 ${escapeHtml(tk.assignee)}</div>` : ''}
           ${tk.branch ? `<div class="mono small" style="margin-top:4px;color:var(--green)">⎇ ${escapeHtml(tk.branch)} @ ${escapeHtml((tk.commitSha || '').slice(0, 7))}</div>` : ''}
           ${tk.testSummary ? `<div class="small muted" style="margin-top:3px">✓ ${escapeHtml(tk.testSummary)}</div>` : ''}
@@ -386,6 +501,7 @@
     });
 
     ws.addEventListener('message', (ev) => {
+      if (state.ws !== ws) return;
       let event;
       try {
         event = JSON.parse(ev.data);
@@ -406,11 +522,12 @@
         state.agents = state.agents.filter((a) => a.agentId !== event.payload.agentId);
         renderAgents();
       } else if (event.type === 'room.emergency_stop') {
-        alert('Emergency STOP ALL triggered!');
+        alert(t('stop_alert'));
       } else if (event.type === 'message.created') {
         if (!state.messages.some((m) => m.id === event.payload.id)) {
           state.messages.push(event.payload);
         }
+        state.messages = state.messages.slice(-MAX_MESSAGES);
         renderMessages();
       } else if (event.type === 'task.created' || event.type === 'task.updated') {
         const idx = state.tasks.findIndex((x) => x.id === event.payload.id);
@@ -429,6 +546,7 @@
     });
 
     ws.addEventListener('close', () => {
+      if (state.ws !== ws) return;
       $('conn-dot').className = 'conn-dot offline';
       if (state.roomCode && state.token) {
         clearTimeout(state.reconnectTimer);
@@ -438,6 +556,11 @@
   }
 
   async function enterRoom(roomCode, token, operatorToken = '') {
+    state.room = null;
+    state.searchResults = null;
+    $('search-input').value = '';
+    $('btn-clear-search').classList.add('hidden');
+    followFeed = true;
     state.roomCode = roomCode.trim().toUpperCase();
     state.token = token.trim();
     state.operatorToken = operatorToken.trim();
@@ -540,7 +663,7 @@
     try {
       const code = $('join-code').value.trim();
       const token = $('join-token').value.trim();
-      if (!code || !token) throw new Error('Enter both room code and token');
+      if (!code || !token) throw new Error(t('need_code'));
       await enterRoom(code, token);
     } catch (err) {
       showAuthError(err.message);
@@ -562,10 +685,16 @@
     btn.addEventListener('click', async () => {
       const id = btn.getAttribute('data-copy');
       const text = $(id).textContent || '';
-      await navigator.clipboard.writeText(text);
-      const old = btn.textContent;
-      btn.textContent = 'Copied!';
-      setTimeout(() => (btn.textContent = old), 1200);
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        // Browsers offer the clipboard API only on https and localhost, not on http://192.168.x.x.
+        getSelection().selectAllChildren($(id));
+        document.execCommand('copy');
+        getSelection().removeAllRanges();
+      }
+      btn.textContent = t('copied');
+      setTimeout(() => (btn.textContent = t('copy')), 1200);
     });
   });
 
@@ -676,6 +805,8 @@
     state.searchResults = null;
     renderMessages();
   });
+
+  setInterval(renderLocks, 30_000);
 
   // Boot
   applyLang();
