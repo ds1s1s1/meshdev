@@ -82,6 +82,7 @@
       el.title = t(el.getAttribute('data-i18n-title'));
       el.setAttribute('aria-label', el.title);
     });
+    document.querySelectorAll('[data-i18n-label]').forEach((el) => el.setAttribute('aria-label', t(el.getAttribute('data-i18n-label'))));
     updateResumeBannerText();
     renderRunnerStatus(state.runnerStatus);
     renderAll();
