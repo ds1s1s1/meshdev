@@ -27,6 +27,7 @@ function requireConfig() {
 async function hubFetch(path: string, init: RequestInit = {}): Promise<unknown> {
   requireConfig();
   const res = await fetch(`${HUB_URL}${path}`, {
+    signal: AbortSignal.timeout(30_000),
     ...init,
     headers: {
       'Content-Type': 'application/json',
@@ -104,7 +105,7 @@ function isRelevantEvent(ev: WsEvent): boolean {
 }
 
 const server = new Server(
-  { name: 'meshdev-bridge-claude', version: '0.1.0' },
+  { name: 'meshdev-bridge-claude', version: '0.1.1' },
   {
     capabilities: {
       tools: {},
@@ -211,6 +212,9 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
                 title: args.title,
                 description: args.description,
                 blockedBy: args.blockedBy ?? [],
+                expectedFiles: args.expectedFiles,
+                assignedModel: args.assignedModel,
+                assignedEffort: args.assignedEffort,
                 createdBy: AGENT_ID,
               }),
             })
@@ -358,7 +362,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
           await hubFetch(`/api/rooms/${r}/decisions`, {
             method: 'POST',
             body: JSON.stringify({
-              authorId: args.agentId ?? AGENT_ID,
+              authorId: AGENT_ID,
               authorName: AGENT_NAME,
               title: args.title,
               body: args.body,
@@ -497,6 +501,8 @@ async function main() {
     closing = true;
     if (reconnectTimer) clearTimeout(reconnectTimer);
     if (ws) ws.close();
+    // An open mesh_wait would keep the process alive for up to five minutes after the agent is gone.
+    setTimeout(() => process.exit(0), 500).unref();
   };
   process.on('SIGINT', cleanup);
   process.on('SIGTERM', cleanup);

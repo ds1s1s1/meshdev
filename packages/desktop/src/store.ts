@@ -8,6 +8,7 @@ export interface SavedRoomRef {
   token: string;
   operatorToken?: string;
   agentToken?: string;
+  agentId?: string;
   roomName: string;
   role: 'host' | 'guest';
 }
@@ -109,8 +110,8 @@ function writeFileAtomic(filePath: string, data: string): void {
 }
 
 export function loadConfig(): DesktopConfig {
+  const file = configPath();
   try {
-    const file = configPath();
     if (!fs.existsSync(file)) return { ...DEFAULT_CONFIG };
     const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<DesktopConfig>;
     const savedRooms = Array.isArray(raw.savedRooms)
@@ -132,7 +133,14 @@ export function loadConfig(): DesktopConfig {
       savedRooms,
       customPrompts: Array.isArray(raw.customPrompts) ? raw.customPrompts : [...DEFAULT_CONFIG.customPrompts],
     };
-  } catch {
+  } catch (err) {
+    console.warn('[meshdev-store] Settings could not be read:', err instanceof Error ? err.message : String(err));
+    try {
+      // The next save replaces the file, so keep the damaged one with its rooms and tokens.
+      fs.copyFileSync(file, `${file}.damaged`);
+    } catch {
+      // nothing to copy
+    }
     return { ...DEFAULT_CONFIG };
   }
 }
@@ -150,6 +158,7 @@ export function saveConfig(patch: Partial<DesktopConfig>): DesktopConfig {
         token: next.token,
         operatorToken: next.operatorToken || undefined,
         agentToken: next.agentToken || undefined,
+        agentId: next.agentId || undefined,
         roomName: next.roomName || next.roomCode,
         role: next.role,
       },

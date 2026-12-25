@@ -1,7 +1,7 @@
 {
   "name": "meshdev",
   "displayName": "MeshDev Bridge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Collaborate live between Antigravity and Claude Code across two machines using official subscriptions, structured messages, file locks, and evidence-gated reviews.",
   "suggestedPrompts": [
     "Join our MeshDev room and check open tasks and peer messages",

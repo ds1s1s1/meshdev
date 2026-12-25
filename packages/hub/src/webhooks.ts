@@ -144,6 +144,23 @@ export async function assertSafeWebhookUrl(rawUrl: string): Promise<URL> {
   return target.url;
 }
 
+/** The JSON body for the chosen service, or null when a setting is missing. */
+export function buildWebhookPayload(
+  room: Pick<Room, 'code' | 'name' | 'webhookType' | 'telegramChatId'>,
+  title: string,
+  body: string
+): Record<string, unknown> | null {
+  if (room.webhookType === 'discord') {
+    // Agents write this text, so it must not be able to ping @everyone.
+    return { content: `**${title}** (${room.code})\n${body}`.slice(0, 1900), allowed_mentions: { parse: [] } };
+  }
+  if (room.webhookType === 'telegram') {
+    if (!room.telegramChatId) return null;
+    return { chat_id: room.telegramChatId, text: `${title} (${room.code})\n${body}`.slice(0, 3500) };
+  }
+  return { roomCode: room.code, roomName: room.name, title, body, timestamp: new Date().toISOString() };
+}
+
 /**
  * Fire-and-forget optional webhook notification for Discord, Telegram, or generic HTTPS endpoints.
  * Enforces SSRF guards, manual redirects, and 4s timeout. Never throws or blocks Hub operations.
@@ -153,26 +170,8 @@ export function sendRoomWebhook(room: Room, title: string, body: string): void {
   const rawUrl = room.webhookUrl.trim();
   if (!/^https:\/\//i.test(rawUrl)) return;
 
-  const text = `**${title}** (${room.code})\n${body}`.slice(0, 1900);
-
-  let payload: Record<string, unknown>;
-  if (room.webhookType === 'discord') {
-    payload = { content: text };
-  } else if (room.webhookType === 'telegram') {
-    if (!room.telegramChatId) return;
-    payload = {
-      chat_id: room.telegramChatId,
-      text: `${title} (${room.code})\n${body}`.slice(0, 3500),
-    };
-  } else {
-    payload = {
-      roomCode: room.code,
-      roomName: room.name,
-      title,
-      body,
-      timestamp: new Date().toISOString(),
-    };
-  }
+  const payload = buildWebhookPayload(room, title, body);
+  if (!payload) return;
 
   void (async () => {
     try {

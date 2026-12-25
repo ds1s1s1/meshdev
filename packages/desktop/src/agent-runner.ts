@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import WebSocket from 'ws';
@@ -10,6 +10,7 @@ import {
   type WsEvent,
 } from '@meshdev/protocol';
 import { createSafetyCheckpoint } from './git-ops.js';
+import { findOnPath } from './system.js';
 
 export interface AgentRunnerOptions {
   mode: 'claude' | 'antigravity' | 'antigravity-notify';
@@ -53,6 +54,12 @@ const RATE_LIMIT_RE =
 
 const MAX_QUEUE_LEN = 20;
 
+// Windows limits a command line to 32,767 characters, and every quote in the text takes two of them.
+const MAX_ARG_ENVELOPE = 15_000;
+
+// The hub sends a ping every 30 seconds. Silence for longer means the connection died, for example during sleep.
+const HUB_SILENCE_MS = 90_000;
+
 function killProcessTree(proc: ChildProcess | null) {
   if (!proc?.pid) return;
   try {
@@ -71,69 +78,32 @@ function killProcessTree(proc: ChildProcess | null) {
  * For npm `.cmd` shims, extracts the underlying `.js` entry script and runs `node.exe` directly
  * to completely eliminate BatBadBut (CVE-2024-27980) cmd.exe argument parsing.
  */
-function resolveWindowsBinary(
-  binName: string
-): Promise<{ file: string; prefixArgs: string[]; viaShim: boolean; found: boolean }> {
+function resolveWindowsBinary(binName: string): {
+  file: string;
+  prefixArgs: string[];
+  viaShim: boolean;
+  found: boolean;
+} {
   if (process.platform !== 'win32') {
-    return Promise.resolve({ file: binName, prefixArgs: [], viaShim: false, found: true });
+    return { file: binName, prefixArgs: [], viaShim: false, found: true };
   }
-  return new Promise((resolve) => {
-    try {
-      execFile(
-        'where.exe',
-        [binName],
-        { timeout: 2500, windowsHide: true, cwd: process.env.SystemRoot || undefined },
-        (err, stdout) => {
-          const lines = !err
-            ? String(stdout || '')
-                .split(/\r?\n/)
-                .map((l) => l.trim())
-                .filter(Boolean)
-            : [];
-          const exePath = lines.find((p) => /\.exe$/i.test(p));
-          if (exePath) {
-            resolve({ file: exePath, prefixArgs: [], viaShim: false, found: true });
-            return;
-          }
-          const shimPath = lines.find((p) => /\.(cmd|bat)$/i.test(p));
-          if (shimPath) {
-            try {
-              const shimText = fs.readFileSync(shimPath, 'utf8');
-              const dp0 = path.dirname(shimPath);
-              const jsMatch = /["']?%~?dp0%?\\([^"'\r\n]+\.(?:js|mjs|cjs))["']?/i.exec(shimText);
-              if (jsMatch) {
-                const entryScript = path.resolve(dp0, jsMatch[1].replace(/\\/g, path.sep));
-                if (fs.existsSync(entryScript)) {
-                  execFile(
-                    'where.exe',
-                    ['node'],
-                    { timeout: 2500, windowsHide: true, cwd: process.env.SystemRoot || undefined },
-                    (nErr, nOut) => {
-                      const nodeExe = !nErr
-                        ? String(nOut || '')
-                            .split(/\r?\n/)
-                            .map((l) => l.trim())
-                            .find((p) => /\.exe$/i.test(p))
-                        : undefined;
-                      resolve({ file: nodeExe || 'node.exe', prefixArgs: [entryScript], viaShim: false, found: true });
-                    }
-                  );
-                  return;
-                }
-              }
-            } catch {
-              // fall through to cmd.exe shim with strict allowlisted args
-            }
-            resolve({ file: 'cmd.exe', prefixArgs: ['/d', '/c', shimPath], viaShim: true, found: true });
-            return;
-          }
-          resolve({ file: binName, prefixArgs: [], viaShim: false, found: false });
-        }
-      );
-    } catch {
-      resolve({ file: binName, prefixArgs: [], viaShim: false, found: false });
+  const [binPath] = findOnPath(binName);
+  if (!binPath) return { file: binName, prefixArgs: [], viaShim: false, found: false };
+  if (/\.exe$/i.test(binPath)) return { file: binPath, prefixArgs: [], viaShim: false, found: true };
+  try {
+    const shimText = fs.readFileSync(binPath, 'utf8');
+    const jsMatch = /["']?%~?dp0%?\\([^"'\r\n]+\.(?:js|mjs|cjs))["']?/i.exec(shimText);
+    if (jsMatch) {
+      const entryScript = path.resolve(path.dirname(binPath), jsMatch[1].replace(/\\/g, path.sep));
+      if (fs.existsSync(entryScript)) {
+        const nodeExe = findOnPath('node').find((p) => /\.exe$/i.test(p));
+        return { file: nodeExe || 'node.exe', prefixArgs: [entryScript], viaShim: false, found: true };
+      }
     }
-  });
+  } catch {
+    // fall through to cmd.exe shim with strict allowlisted args
+  }
+  return { file: 'cmd.exe', prefixArgs: ['/d', '/c', binPath], viaShim: true, found: true };
 }
 
 export class AgentRunnerController {
@@ -170,14 +140,19 @@ export class AgentRunnerController {
     void this.drainQueue();
   }
 
-  private async postHub(pathSuffix: string, body: Record<string, unknown>) {
-    if (!this.opts) return;
+  /** False once this session was stopped or replaced by a new start(). */
+  private isCurrent(opts: AgentRunnerOptions): boolean {
+    return this.running && this.opts === opts;
+  }
+
+  private async postHub(opts: AgentRunnerOptions, action: string, body: Record<string, unknown>) {
+    const agentPath = `/api/rooms/${encodeURIComponent(opts.roomCode)}/agents/${encodeURIComponent(opts.agentId)}`;
     try {
-      await fetch(`${this.opts.hubUrl.replace(/\/+$/, '')}/api/rooms/${encodeURIComponent(this.opts.roomCode)}${pathSuffix}`, {
+      await fetch(`${opts.hubUrl.replace(/\/+$/, '')}${agentPath}/${action}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.opts.token}`,
+          Authorization: `Bearer ${opts.token}`,
         },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(8000),
@@ -224,25 +199,8 @@ export class AgentRunnerController {
   }
 
   emergencyKill(reason = 'STOP ALL'): AgentRunnerStatus {
-    this.running = false;
-    this.connected = false;
-    this.queue = [];
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    if (this.activeProc) {
-      killProcessTree(this.activeProc);
-      this.activeProc = null;
-    }
-    if (this.ws) {
-      this.ws.removeAllListeners();
-      this.ws.close();
-      this.ws = null;
-    }
-    this.busy = false;
+    this.stop();
     this.log('error', `إيقاف طوارئ: ${reason}`);
-    this.emitStatus();
     return this.getStatus();
   }
 
@@ -261,6 +219,8 @@ export class AgentRunnerController {
     }
     if (this.ws) {
       this.ws.removeAllListeners();
+      // Closing a socket that is still connecting emits 'error', and without a listener that ends the whole app.
+      this.ws.on('error', () => {});
       this.ws.close();
       this.ws = null;
     }
@@ -285,7 +245,16 @@ export class AgentRunnerController {
     const socket = new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } });
     this.ws = socket;
 
+    let silenceTimer: NodeJS.Timeout | undefined;
+    const heard = () => {
+      clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(() => socket.terminate(), HUB_SILENCE_MS);
+      silenceTimer.unref();
+    };
+    socket.on('ping', heard);
+
     socket.on('open', () => {
+      heard();
       this.connected = true;
       this.log('info', 'متصل بغرفة العمليات — بانتظار المهام والخطط.');
       this.emitStatus();
@@ -378,6 +347,7 @@ export class AgentRunnerController {
     });
 
     socket.on('close', () => {
+      clearTimeout(silenceTimer);
       this.connected = false;
       this.emitStatus();
       if (!this.running) return;
@@ -391,22 +361,21 @@ export class AgentRunnerController {
   }
 
   private async drainQueue() {
-    if (this.busy || !this.running || !this.opts) return;
+    const opts = this.opts;
+    if (this.busy || !this.running || !opts) return;
     this.busy = true;
     this.emitStatus();
 
-    while (this.running && this.queue.length > 0 && this.opts) {
+    while (this.isCurrent(opts) && this.queue.length > 0) {
       const next = this.queue.shift()!;
       this.emitStatus();
-      await this.postHub(`/agents/${encodeURIComponent(this.opts.agentId)}/profile`, {
-        activity: next.title.slice(0, 60),
-      });
-      await this.runCliTurn(next, this.opts);
-      await this.postHub(`/agents/${encodeURIComponent(this.opts.agentId)}/profile`, {
-        activity: 'idle',
-      });
+      await this.postHub(opts, 'profile', { activity: next.title.slice(0, 60) });
+      await this.runCliTurn(next, opts);
+      await this.postHub(opts, 'profile', { activity: 'idle' });
     }
 
+    // After a restart the queue and the busy flag belong to the new session.
+    if (!this.isCurrent(opts)) return;
     this.busy = false;
     this.emitStatus();
   }
@@ -431,14 +400,18 @@ export class AgentRunnerController {
     }
 
     const binName = opts.mode === 'antigravity' ? 'agy' : 'claude';
-    const resolved = await resolveWindowsBinary(binName);
+    const resolved = resolveWindowsBinary(binName);
     if (!resolved.found && process.platform === 'win32') {
       this.log('warn', `أداة ${binName} غير موجودة على PATH. تم حفظ التنبيه في السجل.`);
       return;
     }
 
+    // STOP ALL may have been pressed while the checkpoint was being saved.
+    if (!this.isCurrent(opts)) return;
+
+    const viaStdin = resolved.viaShim || item.envelope.length > MAX_ARG_ENVELOPE;
     const cliArgs: string[] = [];
-    if (resolved.viaShim) {
+    if (viaStdin) {
       cliArgs.push('-p');
     } else {
       cliArgs.push('-p', item.envelope);
@@ -464,7 +437,7 @@ export class AgentRunnerController {
           cwd,
           shell: false,
           windowsHide: true,
-          stdio: [resolved.viaShim ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+          stdio: [viaStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
           env: {
             ...process.env,
             MESHDEV_HUB_URL: opts.hubUrl,
@@ -481,15 +454,15 @@ export class AgentRunnerController {
       }
 
       this.activeProc = child;
-      if (resolved.viaShim) {
+      if (viaStdin) {
         child.stdin?.on('error', () => {
           // prevent unhandled EPIPE if shim exits early
         });
         child.stdin?.end(item.envelope, 'utf8');
       }
 
-      const emitChunk = (level: 'out' | 'warn', buf: Buffer) => {
-        const text = buf.toString('utf8').trim();
+      const emitChunk = (level: 'out' | 'warn', chunk: string) => {
+        const text = chunk.trim();
         if (!text) return;
         if (level === 'warn') {
           stderrAcc = (stderrAcc + '\n' + text).slice(-4000);
@@ -497,24 +470,26 @@ export class AgentRunnerController {
         }
         this.log(level, text.slice(0, 700));
       };
+      child.stdout?.setEncoding('utf8');
+      child.stderr?.setEncoding('utf8');
       child.stdout?.on('data', (b) => emitChunk('out', b));
       child.stderr?.on('data', (b) => emitChunk('warn', b));
       child.on('error', (err) => {
         this.log('error', `تعذر تشغيل ${binName}: ${err.message}`);
-        this.activeProc = null;
+        if (this.activeProc === child) this.activeProc = null;
         resolve();
       });
       child.on('close', (code) => {
         exitCode = code;
         this.log('info', `انتهت جولة ${binName} (code=${code ?? 'unknown'}).`);
-        this.activeProc = null;
+        if (this.activeProc === child) this.activeProc = null;
         resolve();
       });
     });
 
-    if (sawRateLimit && exitCode !== 0 && RATE_LIMIT_RE.test(stderrAcc)) {
+    if (this.isCurrent(opts) && sawRateLimit && exitCode !== 0 && RATE_LIMIT_RE.test(stderrAcc)) {
       this.log('warn', 'تم اكتشاف حد الاشتراك (Rate Limit) — تفعيل التهدئة التلقائية لمدة 15 دقيقة.');
-      await this.postHub(`/agents/${encodeURIComponent(opts.agentId)}/cooldown`, {
+      await this.postHub(opts, 'cooldown', {
         minutes: 15,
         reason: 'Detected rate/quota limit error from CLI stderr',
       });

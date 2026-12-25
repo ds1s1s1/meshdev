@@ -1,6 +1,6 @@
 {
   "name": "meshdev",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-terminal desktop studio connecting 1 Antigravity lead with 3-5+ Claude Code teammates via official subscriptions — no API keys, shared Plan Studio, file locks, visual Git diff & safe merge.",
   "license": "MIT",
   "homepage": "https://github.com/ds1s1s1/meshdev",
@@ -30,7 +30,8 @@
     "start:hub": "node packages/hub/dist/index.js",
     "dev:desktop": "npm run build && npm run start --workspace=@meshdev/desktop",
     "build:exe": "npm run build && npm run pack:win --workspace=@meshdev/desktop",
-    "test": "node --test tests/e2e.test.mjs"
+    "pretest": "npm run build && npm run bundle --workspace=@meshdev/desktop",
+    "test": "node --import tsx --test \"tests/*.test.mjs\""
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
@@ -44,6 +45,9 @@
     "zod": "^4.6.7"
   },
   "overrides": {
-    "tar": "^8.1.12"
+    "tar": "^8.1.12",
+    "minimatch@^9.0.3": "^11.0.8",
+    "minimatch@^10.2.5": "^11.0.8",
+    "semver@~7.7.3": "^7.8.6"
   }
 }

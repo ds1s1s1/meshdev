@@ -60,6 +60,26 @@ function firstLine(output: string): string {
   return (output.split(/\r?\n/).find((l) => l.trim().length > 0)?.trim() || 'installed').slice(0, 80);
 }
 
+/**
+ * Full paths of a program in PATH, `.exe` first. Not done with `where.exe`, because its output
+ * is not Unicode and breaks folders such as `C:\\Users\\ياسر`.
+ */
+export function findOnPath(name: string): string[] {
+  const dirs = (process.env.PATH || '')
+    .split(path.delimiter)
+    .map((d) => d.replace(/"/g, '').trim())
+    .filter((d) => path.isAbsolute(d));
+  const isFile = (file: string) => {
+    try {
+      // lstat also finds the app aliases in WindowsApps, which existsSync does not report.
+      return !fs.lstatSync(file).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  return ['.exe', '.cmd', '.bat'].flatMap((ext) => dirs.map((d) => path.join(d, name + ext)).filter(isFile));
+}
+
 async function checkTool(cmd: string, args: string[] = ['--version']): Promise<ToolStatus> {
   const direct = await safeExecFile(cmd, args, 3000);
   if (direct.ok) {
@@ -67,32 +87,13 @@ async function checkTool(cmd: string, args: string[] = ['--version']): Promise<T
   }
 
   if (process.platform === 'win32') {
-    const found = await safeExecFile('where.exe', [cmd], 2500, process.env.SystemRoot || undefined);
-    if (!found.ok) {
-      return { installed: false, version: '' };
-    }
-    const candidates = found.output
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (candidates.length === 0) {
-      return { installed: false, version: '' };
-    }
-
-    const exePath = candidates.find((p) => /\.exe$/i.test(p));
-    if (exePath) {
-      const res = await safeExecFile(exePath, args, 3000);
-      return { installed: true, version: res.ok ? firstLine(res.output) : 'installed' };
-    }
-
-    const shimPath = candidates.find((p) => /\.(cmd|bat)$/i.test(p));
-    if (shimPath) {
-      // Run .cmd/.bat via cmd.exe to avoid Node 22+ synchronous spawn EINVAL (CVE-2024-27980).
-      const res = await safeExecFile('cmd.exe', ['/d', '/c', shimPath, ...args], 3000);
-      return { installed: true, version: res.ok ? firstLine(res.output) : 'installed' };
-    }
-
-    return { installed: true, version: 'installed' };
+    const [toolPath] = findOnPath(cmd);
+    if (!toolPath) return { installed: false, version: '' };
+    const res = /\.exe$/i.test(toolPath)
+      ? await safeExecFile(toolPath, args, 3000)
+      : // Run .cmd/.bat via cmd.exe to avoid Node 22+ synchronous spawn EINVAL (CVE-2024-27980).
+        await safeExecFile('cmd.exe', ['/d', '/c', toolPath, ...args], 3000);
+    return { installed: true, version: res.ok ? firstLine(res.output) : 'installed' };
   }
 
   return { installed: false, version: '' };
@@ -132,16 +133,33 @@ export async function detectSystemInfo(): Promise<SystemInfo> {
   };
 }
 
+/** Throws when the file has content that is not a JSON object: writing it back would delete the user's settings. */
 function readJsonObject(filePath: string): Record<string, unknown> {
+  if (!fs.existsSync(filePath)) return {};
+  const text = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+  if (!text.trim()) return {};
+  let parsed: unknown;
   try {
-    if (!fs.existsSync(filePath)) return {};
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {};
+    parsed = JSON.parse(text);
   } catch {
-    return {};
+    // reported below
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${filePath} is not valid JSON. Correct or delete the file, then try again.`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+/** The files below hold room tokens. Agents run `git add -A`, so keep them out of commits in this clone. */
+function hideTokenFilesFromGit(projectDir: string): void {
+  const infoDir = path.join(projectDir, '.git', 'info');
+  if (!fs.existsSync(path.join(projectDir, '.git', 'HEAD'))) return;
+  const excludePath = path.join(infoDir, 'exclude');
+  const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+  const missing = ['/.mcp.json', '/.claude/settings.local.json'].filter((l) => !existing.split(/\r?\n/).includes(l));
+  if (missing.length === 0) return;
+  fs.mkdirSync(infoDir, { recursive: true });
+  fs.appendFileSync(excludePath, `${existing && !existing.endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n`, 'utf8');
 }
 
 export interface SetupClaudeOptions {
@@ -207,6 +225,7 @@ export function setupClaudeProject(opts: SetupClaudeOptions): SetupActionResult[
   }
 
   mcpJson.mcpServers = servers;
+  hideTokenFilesFromGit(resolvedDir);
   fs.writeFileSync(mcpPath, JSON.stringify(mcpJson, null, 2), 'utf8');
   results.push({
     file: '.mcp.json',
@@ -394,6 +413,11 @@ export interface TunnelHandle {
   getUrl: () => string | null;
 }
 
+/** The public address in a cloudflared log line, or null. Its error lines name api.trycloudflare.com. */
+export function findTunnelUrl(line: string): string | null {
+  return /https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/i.exec(line)?.[0] ?? null;
+}
+
 export function startCloudflareTunnel(
   port: number,
   onUrl: (url: string) => void,
@@ -420,10 +444,10 @@ export function startCloudflareTunnel(
       const trimmed = line.trim();
       if (!trimmed) continue;
       onLog(trimmed);
-      const match = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i.exec(trimmed);
-      if (match && !publicUrl) {
-        publicUrl = match[0];
-        onUrl(publicUrl);
+      const url = findTunnelUrl(trimmed);
+      if (url && !publicUrl) {
+        publicUrl = url;
+        onUrl(url);
       }
     }
   };

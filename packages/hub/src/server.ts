@@ -134,7 +134,10 @@ function requireAdminOrDirectLoopback(
     }
     return;
   }
-  if (!isLoopbackAddress(req.socket.remoteAddress) || isProxiedRequest(req)) {
+  // The Host check stops DNS rebinding: a website whose domain resolves to 127.0.0.1 also arrives from loopback.
+  const hostname = (req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+  const isLocalHost = ['127.0.0.1', 'localhost', '[::1]'].includes(hostname);
+  if (!isLoopbackAddress(req.socket.remoteAddress) || isProxiedRequest(req) || !isLocalHost) {
     throw new MeshError(remoteErrorMsg, 401);
   }
 }
@@ -224,6 +227,12 @@ function requireOperator(auth: AuthContext, action: string): void {
   }
 }
 
+function requireSeatOrOperator(auth: AuthContext, action: string): void {
+  if (auth.role === 'join') {
+    throw new MeshError(`Forbidden: join seat via /agents/join first, the invite token does not allow ${action}`, 403);
+  }
+}
+
 function requireBoundAgentOrOperator(auth: AuthContext, claimedAgentId: string, fieldName = 'agentId'): void {
   if (auth.role === 'operator') return;
   if (auth.role !== 'agent' || !auth.agentId) {
@@ -257,6 +266,12 @@ function serveStaticFile(webUiDir: string, pathname: string, res: ServerResponse
   res.writeHead(200, {
     'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream',
     'Cache-Control': 'no-cache',
+    // The page uses inline style attributes, but no inline scripts.
+    'Content-Security-Policy':
+      "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+      "connect-src 'self' ws: wss:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
   });
   fs.createReadStream(resolved).pipe(res);
   return true;
@@ -271,6 +286,7 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
 
   const db = openMeshDatabase(dbPath);
   const engine = new MeshEngine(db);
+  engine.markAllAgentsOffline();
   const wsClients = new Set<WsClientMeta>();
   const wsTickets = new Map<string, WsTicket>();
 
@@ -316,6 +332,9 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
         client.ws.terminate();
         wsClients.delete(client);
       }
+      // A removed agent must not keep listening to the room.
+      const removedId = event.type === 'agent.removed' ? (event.payload as { agentId: string }).agentId : null;
+      if (removedId && client.role === 'agent' && client.agentId === removedId) client.ws.close(4001, 'Removed');
     }
   };
   engine.on('event', onEngineEvent);
@@ -345,7 +364,7 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
       }
 
       if (pathname === '/health' && req.method === 'GET') {
-        sendJson(res, 200, { ok: true, service: 'meshdev-hub', version: '0.2.0' });
+        sendJson(res, 200, { ok: true, service: 'meshdev-hub', version: '0.1.1' });
         return;
       }
 
@@ -572,6 +591,7 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
             sendJson(res, 200, engine.approvePlan(roomCode, planId, parsed));
             return;
           }
+          requireSeatOrOperator(auth, 'executing a plan');
           const parsed = z
             .object({
               targetAgentId: z.string().max(64).nullable().optional(),
@@ -650,6 +670,7 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
             return;
           }
           if (action === 'merge') {
+            requireSeatOrOperator(auth, 'marking a task as merged');
             sendJson(res, 200, { task: engine.markTaskMerged(roomCode, taskId, auth.role === 'operator') });
             return;
           }
@@ -1008,13 +1029,19 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
     });
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, host, () => {
-      server.off('error', reject);
-      resolve();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, host, () => {
+        server.off('error', reject);
+        resolve();
+      });
     });
-  });
+  } catch (err) {
+    clearInterval(pingInterval);
+    db.close();
+    throw err;
+  }
 
   const addr = server.address();
   const boundPort = typeof addr === 'object' && addr ? addr.port : port;

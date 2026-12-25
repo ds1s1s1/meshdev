@@ -2,6 +2,9 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import WebSocket from 'ws';
 import { formatMeshEventEnvelope, formatPeerEnvelope, isSafeCliToken, type Message, type WsEvent } from '@meshdev/protocol';
 
+// Windows would otherwise start a program with the same name from the project folder before looking in PATH.
+process.env.NoDefaultCurrentDirectoryInExePath = '1';
+
 const HUB_URL = (process.env.MESHDEV_HUB_URL || 'http://127.0.0.1:3847').replace(/\/+$/, '');
 const ROOM_CODE = (process.env.MESHDEV_ROOM || '').trim().toUpperCase();
 const ROOM_TOKEN = (process.env.MESHDEV_TOKEN || '').trim();

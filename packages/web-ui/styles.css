@@ -213,11 +213,13 @@ select:focus {
 .topbar-right {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
 }
 
 .compact-select {
   width: auto;
+  max-width: 100%;
   padding: 5px 8px;
   font-size: 0.84rem;
 }
@@ -374,6 +376,13 @@ select:focus {
   font-size: 0.85rem;
 }
 
+button.card {
+  display: block;
+  width: 100%;
+  text-align: start;
+  cursor: pointer;
+}
+
 .card-title-row {
   display: flex;
   align-items: center;
@@ -389,7 +398,12 @@ select:focus {
   font-weight: 600;
   font-family: var(--mono);
   background: rgba(139, 155, 184, 0.16);
-  color: var(--muted);
+  color: #a3b1ca;
+}
+
+/* The code font has no proper Arabic letters. */
+html[dir='rtl'] .tag {
+  font-family: inherit;
 }
 
 .tag.online {
@@ -401,13 +415,12 @@ select:focus {
 .tag.decision { background: rgba(52, 211, 153, 0.18); color: var(--green); }
 .tag.question { background: rgba(251, 191, 36, 0.18); color: var(--amber); }
 .tag.handoff { background: rgba(129, 140, 248, 0.22); color: #c7d2fe; }
-.tag.review { background: rgba(244, 114, 182, 0.2); color: var(--pink); }
+.tag.review { background: rgba(244, 114, 182, 0.2); color: #f9a8d4; }
 .tag.blocker { background: rgba(248, 113, 113, 0.22); color: #fecaca; }
 .tag.human_directive { background: rgba(56, 189, 248, 0.28); color: #fff; }
-.tag.backlog { background: rgba(139, 155, 184, 0.16); color: var(--muted); }
 .tag.ready { background: rgba(56, 189, 248, 0.18); color: var(--accent); }
 .tag.claimed { background: rgba(251, 191, 36, 0.18); color: var(--amber); }
-.tag.in_review { background: rgba(244, 114, 182, 0.2); color: var(--pink); }
+.tag.in_review { background: rgba(244, 114, 182, 0.2); color: #f9a8d4; }
 .tag.changes_requested { background: rgba(248, 113, 113, 0.2); color: #fecaca; }
 .tag.done { background: rgba(52, 211, 153, 0.2); color: var(--green); }
 
@@ -534,6 +547,22 @@ select:focus {
 
 .mono {
   font-family: var(--mono);
+  /* Paths, branches and patterns read from left to right in Arabic too. */
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+html[dir='rtl'] .mono {
+  text-align: right;
+}
+
+.card-title-row > .mono {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.card-title-row > .tag {
+  flex-shrink: 0;
 }
 
 .empty {

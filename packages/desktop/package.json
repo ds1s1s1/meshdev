@@ -1,7 +1,7 @@
 {
   "name": "@meshdev/desktop",
   "productName": "MeshDev",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "author": "MeshDev Contributors",
@@ -47,6 +47,15 @@
       {
         "from": "resources/bridges",
         "to": "bridges"
+      },
+      {
+        "from": "../web-ui",
+        "to": "web-ui",
+        "filter": ["*.html", "*.css", "*.js"]
+      },
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
       }
     ],
     "win": {
