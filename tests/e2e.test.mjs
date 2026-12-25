@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -888,8 +889,7 @@ test('17. Image screenshot artifact stored and retrieved cleanly', async () => {
 
 test('18. Offline QR SVG generator encodes Magic Invite cleanly', async () => {
   const { encodeInviteCode } = await import('../packages/protocol/dist/invite.js');
-  const { generateQrSvg } = await import('../packages/desktop/src/qr.ts').catch(() => ({ generateQrSvg: null }));
-  // Verify bundled via tsx or protocol check if raw .ts isn't directly imported in node
+  const { generateQrSvg } = await import('../packages/desktop/src/qr.ts');
   const invite = encodeInviteCode({
     hubUrl: 'https://demo.trycloudflare.com',
     roomCode: 'MSH-ABC-XYZ',
@@ -897,7 +897,10 @@ test('18. Offline QR SVG generator encodes Magic Invite cleanly', async () => {
     roomName: 'Squad',
   });
   assert.ok(invite.length < 271);
-  assert.equal(typeof generateQrSvg === 'function' || generateQrSvg === null, true);
+  // This exact picture was read back correctly by two QR readers, so any change to it needs a new check by hand.
+  const picture = createHash('sha256').update(generateQrSvg(invite, 4, 2)).digest('hex');
+  assert.equal(picture, 'd11a1a583516dc5def674132d3d4268e86a145accbe859f84bf00b4d973d8842');
+  assert.throws(() => generateQrSvg('x'.repeat(272)), /too long/);
 });
 
 test('19. Security: CLI token allowlist blocks cmd.exe metacharacters and leading dashes (VULN-01)', async () => {

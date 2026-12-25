@@ -28,6 +28,7 @@ function requireConfig() {
 async function hubFetch(path: string, init: RequestInit = {}): Promise<unknown> {
   requireConfig();
   const res = await fetch(`${HUB_URL}${path}`, {
+    signal: AbortSignal.timeout(30_000),
     ...init,
     headers: {
       'Content-Type': 'application/json',
@@ -90,7 +91,16 @@ function waitForEvent(timeoutSeconds: number): Promise<WsEvent | null> {
 }
 
 /** Takes a seat in the room, so messages wait for this agent even while the editor is closed. */
-async function joinRoom(profile: Record<string, unknown> = {}): Promise<unknown> {
+let joining: Promise<unknown> = Promise.resolve();
+
+/** One at a time: the first answer carries the seat token, and without it the hub refuses the next one. */
+function joinRoom(profile: Record<string, unknown> = {}): Promise<unknown> {
+  const next = joining.catch(() => {}).then(() => sendJoin(profile));
+  joining = next;
+  return next;
+}
+
+async function sendJoin(profile: Record<string, unknown>): Promise<unknown> {
   const res = (await hubFetch(`/api/rooms/${encodeURIComponent(ROOM_CODE)}/agents/join`, {
     method: 'POST',
     body: JSON.stringify({ ...profile, agentId: AGENT_ID, name: AGENT_NAME, runtime: 'claude-code', owner: OWNER }),
@@ -138,7 +148,7 @@ function reportError(err: unknown): void {
 }
 
 const server = new Server(
-  { name: 'meshdev-bridge-claude', version: '0.1.0' },
+  { name: 'meshdev-bridge-claude', version: '0.2.0' },
   {
     capabilities: {
       tools: {},
@@ -228,7 +238,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
                 title: args.title,
                 description: args.description,
                 blockedBy: args.blockedBy ?? [],
-                expectedFiles: args.expectedFiles ?? [],
+                expectedFiles: args.expectedFiles,
                 assignee: args.assignee,
                 assignedModel: args.assignedModel,
                 assignedEffort: args.assignedEffort,
@@ -379,7 +389,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
           await hubFetch(`/api/rooms/${r}/decisions`, {
             method: 'POST',
             body: JSON.stringify({
-              authorId: args.agentId ?? AGENT_ID,
+              authorId: AGENT_ID,
               authorName: AGENT_NAME,
               title: args.title,
               body: args.body,
@@ -474,6 +484,18 @@ function connectHubWs() {
 }
 
 async function main() {
+  // Before the first request: the agent can close while the hub has not answered yet.
+  const cleanup = () => {
+    closing = true;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    if (ws) ws.close();
+    // An open mesh_wait would keep the process alive for up to five minutes after the agent is gone.
+    setTimeout(() => process.exit(0), 500).unref();
+  };
+  process.on('SIGINT', cleanup);
+  process.on('SIGTERM', cleanup);
+  process.stdin.on('close', cleanup);
+
   const transport = new StdioServerTransport();
   await server.connect(transport);
   if (ROOM_CODE && ROOM_TOKEN) {
@@ -483,15 +505,6 @@ async function main() {
   } else {
     process.stderr.write('[meshdev-claude] Warning: MESHDEV_ROOM or MESHDEV_TOKEN not set; WS push disabled.\n');
   }
-
-  const cleanup = () => {
-    closing = true;
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    if (ws) ws.close();
-  };
-  process.on('SIGINT', cleanup);
-  process.on('SIGTERM', cleanup);
-  process.stdin.on('close', cleanup);
 }
 
 main().catch((err) => {

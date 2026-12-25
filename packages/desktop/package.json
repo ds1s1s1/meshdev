@@ -51,7 +51,8 @@
       },
       {
         "from": "../web-ui",
-        "to": "web-ui"
+        "to": "web-ui",
+        "filter": ["*.html", "*.css", "*.js"]
       },
       {
         "from": "build/icon.png",

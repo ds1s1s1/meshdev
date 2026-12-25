@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>MeshDev — War Room</title>
+    <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -23,16 +24,16 @@
             <h2 data-i18n="create_room">إنشاء غرفة جديدة</h2>
             <label>
               <span data-i18n="room_name">اسم الغرفة</span>
-              <input id="create-name" type="text" placeholder="Auth & Dashboard Sprint" />
+              <input id="create-name" type="text" data-i18n-ph="ph_room" />
             </label>
             <div class="row-2">
               <label>
                 <span data-i18n="mode_label">الوضع</span>
                 <select id="create-mode">
-                  <option value="plan">Plan</option>
-                  <option value="divide">Divide &amp; Conquer</option>
-                  <option value="builder_critic">Builder + Critic</option>
-                  <option value="dag">DAG Pipeline</option>
+                  <option value="plan" data-i18n="mode_plan">Plan</option>
+                  <option value="divide" data-i18n="mode_divide">Divide &amp; Conquer</option>
+                  <option value="builder_critic" data-i18n="mode_critic">Builder + Critic</option>
+                  <option value="dag" data-i18n="mode_dag">DAG Pipeline</option>
                 </select>
               </label>
               <label>
@@ -58,7 +59,7 @@
             <button id="btn-join-room" class="btn" data-i18n="btn_join">دخول</button>
           </section>
         </div>
-        <div id="auth-error" class="error-banner hidden"></div>
+        <div id="auth-error" class="error-banner hidden" role="alert"></div>
       </div>
     </div>
 
@@ -69,12 +70,12 @@
           <div class="logo-dot"></div>
           <strong>MeshDev</strong>
           <span id="room-badge" class="badge code">—</span>
-          <span id="conn-dot" class="conn-dot offline" title="WebSocket"></span>
-          <select id="mode-select" class="compact-select" title="Collaboration mode">
-            <option value="plan">Plan</option>
-            <option value="divide">Divide &amp; Conquer</option>
-            <option value="builder_critic">Builder + Critic</option>
-            <option value="dag">DAG Pipeline</option>
+          <span id="conn-dot" class="conn-dot offline" role="img" data-i18n-title="connection"></span>
+          <select id="mode-select" class="compact-select" data-i18n-title="mode_label">
+            <option value="plan" data-i18n="mode_plan">Plan</option>
+            <option value="divide" data-i18n="mode_divide">Divide &amp; Conquer</option>
+            <option value="builder_critic" data-i18n="mode_critic">Builder + Critic</option>
+            <option value="dag" data-i18n="mode_dag">DAG Pipeline</option>
           </select>
         </div>
 
@@ -92,10 +93,10 @@
         </div>
 
         <div class="topbar-right">
-          <button id="btn-add-budget" class="btn sm" title="+5 turns">+5</button>
+          <button id="btn-add-budget" class="btn sm" dir="ltr" data-i18n-title="add_turns">+5</button>
           <button id="btn-toggle-pause" class="btn sm" data-i18n="pause">إيقاف</button>
           <button id="btn-open-setup" class="btn sm primary" data-i18n="connect">إعداد الربط</button>
-          <button id="btn-lang" class="btn sm ghost">EN</button>
+          <button id="btn-lang" class="btn sm ghost" data-i18n-title="other_lang">EN</button>
           <button id="btn-leave" class="btn sm ghost" data-i18n="leave">خروج</button>
         </div>
       </header>
@@ -127,21 +128,21 @@
           <div class="panel-header">
             <h2 data-i18n="chat_title">النقاش الحي</h2>
             <div class="search-row">
-              <input id="search-input" type="search" placeholder="FTS5 بحث..." />
-              <button id="btn-clear-search" class="btn sm ghost hidden" aria-label="Clear search">✕</button>
+              <input id="search-input" type="search" data-i18n-ph="ph_search" data-i18n-label="ph_search" />
+              <button id="btn-clear-search" class="btn sm ghost hidden" data-i18n-title="clear_search">✕</button>
             </div>
           </div>
 
           <div id="messages-feed" class="messages-feed"></div>
 
           <form id="directive-form" class="directive-bar">
-            <select id="directive-target" class="compact-select">
-              <option value="">All</option>
+            <select id="directive-target" class="compact-select" data-i18n-label="recipient">
+              <option value=""></option>
             </select>
             <input
               id="directive-input"
               type="text"
-              placeholder="اكتب توجيهاً بشرياً يوقظ الوكلاء فوراً..."
+              data-i18n-ph="ph_directive" data-i18n-label="ph_directive"
               required
             />
             <button type="submit" class="btn primary" data-i18n="send">إرسال</button>
@@ -155,9 +156,9 @@
             <span id="tasks-count" class="count">0</span>
           </div>
           <form id="task-form" class="mini-form">
-            <input id="task-title" type="text" placeholder="عنوان مهمة جديدة..." required />
+            <input id="task-title" type="text" data-i18n-ph="ph_task" data-i18n-label="ph_task" required />
             <div class="row-2">
-              <input id="task-deps" type="text" placeholder="blockedBy: T1, T2" />
+              <input id="task-deps" type="text" data-i18n-ph="ph_deps" data-i18n-label="ph_deps" />
               <button type="submit" class="btn sm primary" data-i18n="add_task">+ إضافة</button>
             </div>
           </form>
@@ -171,7 +172,7 @@
       <div class="modal-card">
         <div class="modal-header">
           <h2 data-i18n="setup_title">ربط Antigravity و Claude Code بهذه الغرفة</h2>
-          <button id="btn-close-setup" class="btn sm ghost" aria-label="Close setup modal">✕</button>
+          <button id="btn-close-setup" class="btn sm ghost" data-i18n-title="close">✕</button>
         </div>
         <div class="modal-body">
           <div class="kv-box">
@@ -182,15 +183,15 @@
 
           <h3>1. Antigravity (<code>mcp_config.json</code>)</h3>
           <pre id="setup-agy-config" class="code-block"></pre>
-          <button class="btn sm copy-btn" data-copy="setup-agy-config">Copy</button>
+          <button class="btn sm copy-btn" data-copy="setup-agy-config" data-i18n="copy">Copy</button>
 
           <h3>2. Claude Code (Channels Push — Recommended)</h3>
           <pre id="setup-claude-cmd" class="code-block"></pre>
-          <button class="btn sm copy-btn" data-copy="setup-claude-cmd">Copy</button>
+          <button class="btn sm copy-btn" data-copy="setup-claude-cmd" data-i18n="copy">Copy</button>
 
           <h3>3. Claude Code <code>.mcp.json</code> (HTTP Streamable)</h3>
           <pre id="setup-http-mcp" class="code-block"></pre>
-          <button class="btn sm copy-btn" data-copy="setup-http-mcp">Copy</button>
+          <button class="btn sm copy-btn" data-copy="setup-http-mcp" data-i18n="copy">Copy</button>
         </div>
       </div>
     </div>
@@ -200,7 +201,7 @@
       <div class="modal-card">
         <div class="modal-header">
           <h2 id="artifact-modal-title">Artifact</h2>
-          <button id="btn-close-artifact" class="btn sm ghost" aria-label="Close artifact modal">✕</button>
+          <button id="btn-close-artifact" class="btn sm ghost" data-i18n-title="close">✕</button>
         </div>
         <div class="modal-body">
           <div class="muted small" id="artifact-modal-meta"></div>

@@ -39,7 +39,11 @@ export function normalizeRepoPath(input: string): string {
       throw new Error(`Path traversal is not allowed: "${input}"`);
     }
   }
-  return segments.filter((s) => s !== '.').join('/');
+  const normalized = segments.filter((s) => s !== '.').join('/');
+  if (!normalized) {
+    throw new Error('Path cannot be empty');
+  }
+  return normalized;
 }
 
 export function isGlobPattern(pattern: string): boolean {
@@ -249,6 +253,14 @@ function segmentsMayOverlap(a: string, b: string, caseInsensitive = true): boole
   return true;
 }
 
+/** `src` becomes `src/**` when `glob` can match files inside it. A name with a dot is taken for a file. */
+function folderContentGlob(plain: string, glob: string): string {
+  const segments = plain.split('/');
+  if (isGlobPattern(plain) || segments[segments.length - 1].includes('.')) return plain;
+  const reachesInside = glob.includes('**') || glob.split('/').length > segments.length;
+  return reachesInside ? `${plain}/**` : plain;
+}
+
 /**
  * Conservative overlap check between two repo path/glob patterns.
  * Returns true if there could exist a file matched by both `patternA` and `patternB`.
@@ -256,8 +268,8 @@ function segmentsMayOverlap(a: string, b: string, caseInsensitive = true): boole
 export function pathsOverlap(rawA: string, rawB: string, caseInsensitive = true): boolean {
   const normA = normalizeRepoPath(rawA);
   const normB = normalizeRepoPath(rawB);
-  const a = caseInsensitive ? normA.toLowerCase() : normA;
-  const b = caseInsensitive ? normB.toLowerCase() : normB;
+  let a = caseInsensitive ? normA.toLowerCase() : normA;
+  let b = caseInsensitive ? normB.toLowerCase() : normB;
 
   if (a === b) return true;
 
@@ -270,6 +282,10 @@ export function pathsOverlap(rawA: string, rawB: string, caseInsensitive = true)
   if (!isGlobPattern(a) && !isGlobPattern(b)) {
     return false;
   }
+
+  // A folder covers everything below it, so compare its content with a glob that can reach that deep.
+  a = folderContentGlob(a, b);
+  b = folderContentGlob(b, a);
 
   // Disjoint static prefixes mean they can never overlap (unless one starts with wildcard)
   const preA = staticPrefixSegments(a);

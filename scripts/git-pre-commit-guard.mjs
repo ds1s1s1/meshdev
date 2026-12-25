@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 
+// Windows would otherwise start a git.exe that lies in the project folder.
+process.env.NoDefaultCurrentDirectoryInExePath = '1';
+
 if (process.env.MESHDEV_BYPASS_GUARD === '1') {
   process.exit(0);
 }
@@ -37,6 +40,7 @@ try {
       Authorization: `Bearer ${ROOM_TOKEN}`,
     },
     body: JSON.stringify({ agentId: AGENT_ID, paths: staged }),
+    signal: AbortSignal.timeout(3000),
   });
 
   if (!res.ok) {

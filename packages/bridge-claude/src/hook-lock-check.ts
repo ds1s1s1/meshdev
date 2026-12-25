@@ -98,6 +98,8 @@ async function main() {
         Authorization: `Bearer ${ROOM_TOKEN}`,
       },
       body: JSON.stringify({ agentId: AGENT_ID, paths: [repoPath] }),
+      // Every edit waits for this answer, so a hub that went to sleep must not hold the agent up.
+      signal: AbortSignal.timeout(3000),
     });
 
     if (!res.ok) {

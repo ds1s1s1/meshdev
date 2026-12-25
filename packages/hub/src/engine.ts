@@ -297,6 +297,14 @@ export interface CreateRoomOptions {
   turnBudget?: number;
 }
 
+function parseRepoPath(input: string): string {
+  try {
+    return normalizeRepoPath(input);
+  } catch (err) {
+    throw new MeshError(err instanceof Error ? err.message : String(err), 400);
+  }
+}
+
 export class MeshEngine extends EventEmitter {
   constructor(private readonly db: DatabaseSync) {
     super();
@@ -804,7 +812,7 @@ export class MeshEngine extends EventEmitter {
 
     const rows = this.db
       .prepare(
-        "SELECT * FROM tasks WHERE room_code = ? AND assignee = ? AND status IN ('claimed', 'changes_requested', 'ready')"
+        "SELECT * FROM tasks WHERE room_code = ? AND assignee = ? AND status IN ('claimed', 'changes_requested', 'ready', 'backlog')"
       )
       .all(code, fromAgentId);
 
@@ -813,7 +821,7 @@ export class MeshEngine extends EventEmitter {
     const ts = nowIso();
     for (const r of rows) {
       const id = String(r.id);
-      const nextStatus: TaskStatus = target ? 'claimed' : 'ready';
+      const nextStatus: TaskStatus = r.status === 'backlog' ? 'backlog' : target ? 'claimed' : 'ready';
       this.db
         .prepare('UPDATE tasks SET assignee = ?, status = ?, updated_at = ? WHERE room_code = ? AND id = ?')
         .run(target, nextStatus, ts, code, id);
@@ -1445,17 +1453,21 @@ export class MeshEngine extends EventEmitter {
     return rows.map(mapTaskRow);
   }
 
+  private assertNotBlocked(code: string, task: Task): void {
+    const unmet = this.getUnmetDependencies(code, task.blockedBy);
+    if (task.status === 'backlog' || unmet.length > 0) {
+      throw new MeshError(
+        `Task "${task.id}" is blocked by unfinished dependencies: ${unmet.join(', ') || 'unknown'}`,
+        409
+      );
+    }
+  }
+
   claimTask(roomCode: string, taskId: string, agentId: string): Task {
     const code = roomCode.toUpperCase();
     const task = this.getTask(code, taskId);
 
-    const unmet = this.getUnmetDependencies(code, task.blockedBy);
-    if (task.status === 'backlog' || unmet.length > 0) {
-      throw new MeshError(
-        `Task "${taskId}" is blocked by unfinished dependencies: ${unmet.join(', ') || 'unknown'}`,
-        409
-      );
-    }
+    this.assertNotBlocked(code, task);
     if (task.status === 'done') throw new MeshError(`Task "${taskId}" is already done`, 409);
     if (task.status === 'in_review') throw new MeshError(`Task "${taskId}" is currently in review`, 409);
     if (task.assignee && task.assignee !== agentId) {
@@ -1485,6 +1497,7 @@ export class MeshEngine extends EventEmitter {
     if (task.assignee && task.assignee !== input.agentId) {
       throw new MeshError(`Task "${task.id}" is assigned to "${task.assignee}", not "${input.agentId}"`, 403);
     }
+    this.assertNotBlocked(code, task);
 
     const mergedArtifacts = [...new Set([...task.artifactIds, ...(input.artifactIds ?? [])])];
     const suggestedReviewer = this.pickRoundRobinReviewer(code, input.agentId);
@@ -1959,6 +1972,9 @@ export class MeshEngine extends EventEmitter {
     if (plan.status === 'planning' || plan.status === 'proposed') {
       throw new MeshError('Approve the plan before executing slices.', 409);
     }
+    if (plan.status === 'completed') {
+      throw new MeshError('This plan is already completed.', 409);
+    }
 
     if (opts.targetAgentId && !this.getAgent(code, opts.targetAgentId)) {
       throw new MeshError(`Agent "${opts.targetAgentId}" not found in room "${code}"`, 404);
@@ -2085,7 +2101,7 @@ export class MeshEngine extends EventEmitter {
     this.getRoom(code);
     this.pruneExpiredLocks(code);
 
-    const pattern = normalizeRepoPath(input.pattern);
+    const pattern = parseRepoPath(input.pattern);
     const mode: LockMode = input.mode ?? 'exclusive';
     const ttlMinutes = Math.max(1, Math.min(240, Math.floor(input.ttlMinutes ?? 20)));
     const existingLocks = this.listLocks(code);
@@ -2181,7 +2197,7 @@ export class MeshEngine extends EventEmitter {
     const conflicts: Array<{ path: string; lock: FileLock }> = [];
 
     for (const rawPath of paths) {
-      const normalized = normalizeRepoPath(rawPath);
+      const normalized = parseRepoPath(rawPath);
       for (const lock of locks) {
         if (pathsOverlap(lock.pattern, normalized)) {
           conflicts.push({ path: normalized, lock });
