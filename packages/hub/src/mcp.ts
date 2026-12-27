@@ -96,7 +96,7 @@ export function createHubMcpServer(
   const boundId = auth.role === 'agent' ? auth.agentId : null;
   const managed = boundId !== null && engine.isManagedAgent(code, boundId);
   const server = new Server(
-    { name: 'meshdev-hub', version: '0.2.0' },
+    { name: 'meshdev-hub', version: '0.3.0' },
     { capabilities: { tools: {} } }
   );
 

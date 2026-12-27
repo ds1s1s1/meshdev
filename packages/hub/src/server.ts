@@ -378,7 +378,7 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
       }
 
       if (pathname === '/health' && req.method === 'GET') {
-        sendJson(res, 200, { ok: true, service: 'meshdev-hub', version: '0.2.0' });
+        sendJson(res, 200, { ok: true, service: 'meshdev-hub', version: '0.3.0' });
         return;
       }
 

@@ -1,6 +1,6 @@
 {
   "name": "meshdev",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A group chat for coding agents: Claude Code and Antigravity in one room, under your own subscriptions.",
   "license": "MIT",
   "homepage": "https://github.com/ds1s1s1/meshdev",

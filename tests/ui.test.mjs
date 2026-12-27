@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 import { startTestHub } from './helpers.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ARABIC = /[\u0600-\u06FF]/;
 
 let hub;
 let electron;
@@ -74,65 +73,70 @@ after(async () => {
   await hub?.close();
 });
 
-async function openBrowserConsole({ operator = true, lang = 'en', ...size } = {}) {
+async function openPage({ lang = 'en', name = 'Sara', ...size } = {}) {
   const room = await hub.createRoom({ name: 'Shop' });
   const agentToken = await room.join('claude-omar', { name: 'Omar' });
-  await send('open', { url: `${hub.hub.url}/`, ...size });
-  await inPage(
-    (code, token, op, l) => {
-      localStorage.setItem('meshdev_lang', l);
-      sessionStorage.setItem('meshdev_room', code);
-      sessionStorage.setItem('meshdev_token', token);
-      sessionStorage.setItem('meshdev_op_token', op);
-      setTimeout(() => location.reload(), 0);
-    },
-    room.code, room.secret, operator ? room.operator : '', lang
-  );
+  await send('open', { url: `${hub.hub.url}/#${room.code}.${room.secret}`, ...size });
+  await inPage((l) => {
+    sessionStorage.removeItem('entered');
+    localStorage.setItem('lang', l);
+    setTimeout(() => location.reload(), 0);
+  }, lang);
   await new Promise((r) => setTimeout(r, 300));
-  await visible('#app');
-  await until(() => document.querySelector('#conn-dot').classList.contains('online'));
+  await visible('.start');
+  assert.equal(await inPage(() => location.hash), '', 'the invite stays in the address bar');
+  await inPage((n) => {
+    document.querySelector('#name').value = n;
+    document.querySelector('.start').requestSubmit();
+  }, name);
+  await until(() => document.querySelector('.agents li'));
   return { ...room, agentToken };
 }
 
-test('browser console: works under its content security policy and sends a directive', async () => {
-  await openBrowserConsole();
-  await inPage(() => {
-    document.querySelector('#directive-input').value = 'Start with the tests <b>now</b>';
-    document.querySelector('#directive-form').requestSubmit();
-  });
-  await until(() => document.querySelector('#messages-feed').textContent.includes('Start with the tests <b>now</b>'));
+const write = (text) =>
+  inPage((body) => {
+    document.querySelector('.write textarea').value = body;
+    document.querySelector('.write').requestSubmit();
+  }, text);
+
+test('phone page: opens from the invite link under its content security policy, and text stays text', async () => {
+  const room = await openPage();
+  await write('Start with the tests <b>now</b>');
+  await until(() => document.querySelector('article.mine')?.textContent.includes('Start with the tests <b>now</b>'));
+  await room.post('/messages', { msgType: 'reply', senderId: 'claude-omar', body: '**Done** in `a.js`\n\n```js\n<img src=x onerror=alert(1)>\n```' }, room.agentToken);
+  await until(() => document.querySelector('article pre')?.textContent === '<img src=x onerror=alert(1)>');
+  await room.post('/agents/claude-omar/stream', { turnId: 't', seq: 1, phase: 'writing' }, room.agentToken);
+  await visible('.agents .working');
+  await room.post('/agents/claude-omar/stream', { turnId: 't', seq: 2, phase: 'end' }, room.agentToken);
+  await visible('.agents .ready');
+  assert.equal(await inPage(() => document.querySelectorAll('article img').length), 0);
+  assert.equal(await inPage(() => document.querySelector('article b').textContent), 'Done');
   assert.deepEqual(await send('errors'), []);
 });
 
-test('browser console: the target goes back to everyone when the chosen agent leaves', async () => {
-  const room = await openBrowserConsole();
-  await inPage(() => { document.querySelector('#directive-target').value = 'claude-omar'; });
-  await room.kick('claude-omar');
-  await until(() => document.querySelector('#agents-count').textContent === '0');
-  assert.equal(await inPage(() => document.querySelector('#directive-target').selectedOptions[0]?.textContent), 'Everyone');
-});
-
-test('browser console: a reader learns that only the host controls the room', async () => {
-  await openBrowserConsole({ operator: false });
+test('phone page: a cancelled invite says so and leaves the room', async () => {
+  const room = await openPage();
+  hub.hub.engine.renewInvite(room.code);
+  await visible('.start');
+  assert.match(await inPage(() => document.querySelector('.start .error').textContent), /no longer works/);
   await inPage(() => {
-    window.alert = (text) => { window.said = text; };
-    document.querySelector('#btn-toggle-pause').click();
+    document.querySelector('#invite').value = 'MESH1:broken';
+    document.querySelector('.start').requestSubmit();
   });
-  await until(() => window.said);
-  assert.match(await inPage(() => window.said), /viewing only/);
+  assert.match(await inPage(() => document.querySelector('.start .error').textContent), /not complete/);
 });
 
-test('browser console: fits a phone in both languages', async () => {
+test('phone page: fits a phone in both languages', async () => {
   for (const lang of ['ar', 'en']) {
-    const room = await openBrowserConsole({ lang, width: 390, height: 844 });
-    const pattern = 'apps/web/src/components/checkout/very/deep/folder/CheckoutPaymentForm.tsx';
-    await room.post('/locks', { action: 'acquire', agentId: 'claude-omar', pattern, ttlMinutes: 20 }, room.agentToken);
-    await until(() => document.querySelector('#locks-count').textContent === '1');
+    const room = await openPage({ lang, width: 390, height: 844 });
+    await room.post('/messages', { msgType: 'reply', senderId: 'claude-omar', body: `apps/web/src/components/checkout/very/deep/folder/${'CheckoutPaymentForm'.repeat(5)}.tsx` }, room.agentToken);
+    await until(() => document.querySelector('article'));
     const wide = await inPage(() =>
-      [...document.querySelectorAll('#app *')]
+      [...document.querySelectorAll('body *')]
         .filter((el) => { const r = el.getBoundingClientRect(); return r.width && (r.left < -1 || r.right > innerWidth + 1); })
-        .map((el) => el.id || el.className)
+        .map((el) => el.tagName + el.className)
     );
     assert.deepEqual(wide, [], lang);
+    assert.equal(await inPage(() => document.documentElement.dir), lang === 'ar' ? 'rtl' : 'ltr');
   }
 });

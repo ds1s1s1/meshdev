@@ -1304,7 +1304,14 @@
 }
 .qr {
   width: 156px;
-  height: 156px;
+  margin: 0;
+  font-size: 12px;
+  text-align: center;
+}
+.qr img {
+  display: block;
+  width: 100%;
+  margin-block-end: 6px;
   padding: 6px;
   border-radius: 10px;
   background: #fff;

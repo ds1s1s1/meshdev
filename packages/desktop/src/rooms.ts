@@ -257,8 +257,8 @@ export class Rooms {
     const payload = { hubUrl: url, roomCode: room.roomCode, token: secrets.secret };
     return {
       code: encodeInviteCode({ ...payload, roomName: room.roomName }),
-      // The QR image holds 271 characters, so it goes without the room's name.
-      qrSvg: generateQrSvg(encodeInviteCode(payload), 4, 2),
+      // Opens the room in a phone's browser. What follows the # is never sent to a server.
+      qrSvg: generateQrSvg(`${url}/#${payload.roomCode}.${payload.token}`, 4, 2),
       url,
       reach: this.tunnel ? 'internet' : (door?.reach ?? 'local'),
     };

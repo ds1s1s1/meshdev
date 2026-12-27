@@ -187,7 +187,7 @@ export async function openAntigravity(options: SessionOptions): Promise<Session>
     await call('initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
-      clientInfo: { name: 'meshdev', version: '0.2.0' },
+      clientInfo: { name: 'meshdev', version: '0.3.0' },
     });
     const headers = [
       { name: 'Authorization', value: `Bearer ${options.agentToken}` },

@@ -198,7 +198,7 @@ export const STRINGS = {
   'invite.text': { ar: 'أرسل له الكود. يفتح MeshDev عنده ويلصقه، ويدخل بوكلائه.', en: 'Send them the code. They open MeshDev, paste it, and join with their own agents.' },
   'invite.making': { ar: 'نجهّز الدعوة', en: 'Preparing the invite' },
   'invite.code': { ar: 'كود الدعوة', en: 'Invite code' },
-  'invite.qr': { ar: 'الدعوة كصورة QR', en: 'The invite as a QR code' },
+  'invite.qr': { ar: 'صوّره بجوالك وتابع الغرفة منه', en: 'Scan it to follow the room on your phone' },
   'invite.copy': { ar: 'انسخ الدعوة', en: 'Copy the invite' },
   'invite.goOnline': { ar: 'خلها تشتغل عبر الإنترنت', en: 'Make it work over the internet' },
   'invite.goOffline': { ar: 'وقّف رابط الإنترنت', en: 'Turn off the internet link' },

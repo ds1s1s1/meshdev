@@ -141,7 +141,7 @@ function reportError(err: unknown): void {
 }
 
 const server = new Server(
-  { name: 'meshdev-bridge-antigravity', version: '0.2.0' },
+  { name: 'meshdev-bridge-antigravity', version: '0.3.0' },
   { capabilities: { tools: {} } }
 );
 

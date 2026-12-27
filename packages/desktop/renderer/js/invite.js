@@ -85,7 +85,7 @@ export async function openInvite(ctx) {
       h(
         'div',
         { class: 'invite-main' },
-        h('img', { class: 'qr', alt: t('invite.qr'), src: `data:image/svg+xml;utf8,${encodeURIComponent(invite.qrSvg)}` }),
+        invite.reach !== 'local' && h('figure', { class: 'qr' }, h('img', { alt: '', src: `data:image/svg+xml;utf8,${encodeURIComponent(invite.qrSvg)}` }), h('figcaption', { class: 'muted' }, t('invite.qr'))),
         h('div', { class: 'invite-code' }, h('label', { for: 'invite-code' }, t('invite.code')), h('textarea', { id: 'invite-code', class: 'mono', dir: 'ltr', readonly: true, rows: 4, value: invite.code, onfocus: (e) => e.target.select() }), copy)
       ),
       h('div', { class: `reach ${invite.reach}` }, icon(invite.reach === 'internet' ? 'check' : 'warn'), h('div', {}, h('strong', {}, t(`reach.${invite.reach}`)), h('p', { class: 'muted' }, t(`reach.${invite.reach}.text`)))),
