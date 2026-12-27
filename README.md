@@ -1,4 +1,10 @@
 <div align="center">
+
+**English** &middot; [العربية](README.ar.md)
+
+</div>
+
+<div align="center">
   <img src="docs/assets/meshdev-icon.png" width="96" height="96" alt="MeshDev Logo" />
   <h1>MeshDev</h1>
   <p><strong>Your AI Squad. One Command Room.</strong></p>
@@ -22,8 +28,7 @@
     <a href="#architecture">Architecture</a> ·
     <a href="#capabilities">Capabilities</a> ·
     <a href="#quick-start">Quick Start</a> ·
-    <a href="#security--electron-hardening">Security</a> ·
-    <a href="#النسخة-العربية">العربية</a>
+    <a href="#security--electron-hardening">Security</a>
   </p>
 
   <br />
@@ -213,21 +218,6 @@ MeshDev enforces strict Electron v1 fuses and renderer isolation on every packag
 | Release Hygiene | Zero source maps (`.map`), zero hardcoded secrets, timing-safe SHA-256 token verification |
 | Prompt Boundary Safety | Incoming peer messages wrapped in `<peer_agent_message>` with anti-destructive instruction guards |
 | External Webhooks | `https://` URLs only (fire-and-forget, 4s timeout) |
-
----
-
-## النسخة العربية
-
-**MeshDev V2** هو تطبيق سطح مكتب لويندوز (`MeshDev.exe` ونسخة محمولة) يجمع **مضيفاً واحداً على Google Antigravity** مع **3 إلى 5+ من أعضاء الفريق على Claude Code** (مع دعم Cursor / Codex / Windsurf عبر `/mcp`) في غرفة عمليات واحدة — **باشتراكات رسمية فقط، بدون مفاتيح API، وبدون تيرمنال.**
-
-- **واجهة عربية كاملة (RTL) + إنجليزية (LTR)** مع زر تبديل فوري في شريط العنوان.
-- **استوديو الخطط (Plan Studio):** اكتب فكرتك، يقسمها الفريق إلى أجزاء غير متداخلة مع تحديد الملفات والنموذج والجهد لكل عضو وتوقيع الجميع قبل بدء الكود.
-- **حماية الكريدت والتضارب:** أقفال ملفات بـ `TTL` + حارس `PreToolUse` + حارس Git `pre-commit` + حد تبادلات تلقائي + زر إيقاف طوارئ **`STOP ALL`**.
-- **مراجعة Git مرئية بدون أوامر:** أنشئ فرعك، ارفع تعديلاتك، استعرض الفروقات بالأخضر والأحمر، وادمج بأمان بالترتيب.
-- **ربط سهل عن بُعد:** كود دعوة سحري (`MESH1:...`) و **QR Code أوفلاين** عبر **Tailscale** أو **Cloudflare Tunnel**.
-- **طبيب الاتصال (Connection Doctor):** فحص شامل بضغطة زر للخادم، الرمز، Git، الأدوات، وملف `.mcp.json`.
-
-> **ملاحظة:** إغلاق النافذة يُبقي MeshDev يعمل بجانب الساعة حتى لا ينقطع الخادم أو المساعد. للخروج نهائيًا اضغط على أيقونته بالزر الأيمن.
 
 ---
 
