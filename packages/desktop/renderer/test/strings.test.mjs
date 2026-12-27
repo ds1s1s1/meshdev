@@ -34,7 +34,7 @@ test('every key used by the interface exists, and none is left over', () => {
 
   const patterns = [...source.matchAll(/\bt(?:Nodes)?\(\s*`([^`]+)`/g)].map((m) => m[1]);
   patterns.push('side.${type}');
-  const matchers = patterns.map((p) => new RegExp(`^${p.split(/\$\{[^}]*\}/).map((x) => x.replace(/\./g, '\\.')).join('[\\w.]+')}$`));
+  const matchers = patterns.map((p) => new RegExp(`^${p.split(/\$\{[^}]*\}/).map((x) => x.replace(/[\\.]/g, '\\$&')).join('[\\w.]+')}$`));
   matchers.forEach((m, i) => assert.ok(keys.some((k) => m.test(k)), `nothing matches ${patterns[i]}`));
   for (const key of keys) assert.ok(literals.has(key) || matchers.some((m) => m.test(key)), `${key} is never used`);
 });
