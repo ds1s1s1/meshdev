@@ -69,9 +69,10 @@ test('a git.exe inside the project folder is never started', { skip: !isWindows 
 
 test('the commit guard does not start a git.exe from the project folder either', { skip: !isWindows }, async (t) => {
   const dir = newRepo();
-  fs.copyFileSync(path.join(process.env.SystemRoot || 'C:/Windows', 'System32/hostname.exe'), path.join(dir, 'git.exe'));
   write(dir, 'staged.txt', 'x');
   git(dir, 'add', 'staged.txt');
+  // Only now, or the line above would start it where Windows looks in the current folder first.
+  fs.copyFileSync(path.join(process.env.SystemRoot || 'C:/Windows', 'System32/hostname.exe'), path.join(dir, 'git.exe'));
   let asked = null;
   const hub = http.createServer(async (req, res) => {
     let body = '';
