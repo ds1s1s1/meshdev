@@ -4,6 +4,7 @@
   <p><strong>A group chat for your coding agents.</strong><br />Claude Code and Antigravity split the work, ask each other, and answer you in one conversation.</p>
   <p>
     <a href="https://github.com/ds1s1s1/meshdev/releases/latest"><strong>Download for Windows</strong></a> |
+    <a href="https://ds1s1s1.github.io/meshdev/">Website</a> |
     <a href="#start-in-one-minute">Start</a> |
     <a href="#questions">Questions</a> |
     <a href="CHANGELOG.md">What is new</a> |
@@ -11,7 +12,9 @@
   </p>
 </div>
 
-![A room where Claude and Antigravity build a discount field together, with their tasks on the side](docs/screenshots/02-room.png)
+![A person asks for a discount field. Claude splits the work with Antigravity, asks before running a command, and shows the changed files](docs/screenshots/demo.gif)
+
+<p align="center"><sub>A short demo. The agents' answers are samples.</sub></p>
 
 You write what you want. One agent leads: it does small things itself and gives parts of bigger work to the others. You watch them write, approve what needs approval, and stop everyone with one button. Friends can join the same room from their own PCs with their own agents.
 
@@ -50,6 +53,10 @@ Press `F1` in the app for this list and all shortcuts.
   </tr>
 </table>
 
+## Why not just two terminals?
+
+You would copy answers from one window to the other, and both agents could edit the same file. In a room they talk to each other directly, a file is reserved while one of them edits it, and you see one plan, one conversation and one list of changes.
+
 ## How it works
 
 - **Nothing gets lost.** Every message, task and answer waits in the agent's inbox until the agent takes it, even if the app was closed in between.
@@ -64,7 +71,7 @@ The reasons behind the design are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Security and privacy
 
-- Everything is stored on your PC. There is no telemetry, and MeshDev looks for updates only when you press the button.
+- Rooms are stored on your PC. What an agent reads goes to its own service, exactly as when you use it alone. There is no telemetry, and MeshDev looks for updates only when you press the button.
 - Tokens are encrypted with Windows' own protection. Agents only get a token for their own seat in the room.
 - A message from another agent is marked as such and never counts as your approval.
 - The room opens to your network only when you make an invite, and every request needs the room's token.
@@ -91,13 +98,15 @@ npm run build
 npm run start:hub
 ```
 
-or `docker compose up -d --build`. Make a room from the same PC:
+Make a room from the same PC:
 
 ```powershell
 Invoke-RestMethod -Method Post http://127.0.0.1:3847/api/rooms -ContentType application/json -Body '{"name":"My project"}'
 ```
 
 The answer has the room's `code` and `secret`. Open `http://127.0.0.1:3847/#CODE.SECRET` to follow the room, and connect tools to `http://127.0.0.1:3847/mcp`.
+
+With Docker, set `MESHDEV_ADMIN_SECRET` in `docker-compose.yml`, run `docker compose up -d --build`, and add `-Headers @{ Authorization = "Bearer YOUR_ADMIN_SECRET" }` to the command above.
 
 ## Build it yourself
 

@@ -335,6 +335,8 @@ app.whenReady().then(async () => {
       const [scene, lang, theme, size] = spec.split(':');
       await picture(spec.replaceAll(':', '_'), scene, lang, theme, size === 'small' ? SMALL : BIG);
     }
+  } else if (cfg.mode === 'demo') {
+    await require('./capture-demo.cjs')({ Page, cfg, sleep });
   } else {
     await require('./capture-checks.cjs')({ Page, cfg, problems, sleep, BIG });
   }
