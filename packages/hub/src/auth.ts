@@ -31,6 +31,6 @@ export function verifyToken(provided: string | undefined | null, expected: strin
 export function extractBearerToken(headerValue: string | string[] | undefined): string | null {
   if (!headerValue) return null;
   const raw = Array.isArray(headerValue) ? headerValue[0] : headerValue;
-  const match = raw.match(/^Bearer\s+(.+)$/i);
+  const match = raw.match(/^Bearer\s+(\S.*)$/i);
   return match ? match[1].trim() : null;
 }

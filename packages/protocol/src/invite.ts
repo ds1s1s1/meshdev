@@ -19,7 +19,7 @@ const INVITE_REGEX = /MESH1:([A-Za-z0-9_-]+)/;
 export function encodeInviteCode(payload: Omit<MagicInvite, 'v'>): string {
   const normalized: MagicInvite = MagicInviteSchema.parse({
     v: 1,
-    hubUrl: payload.hubUrl.trim().replace(/\/+$/, ''),
+    hubUrl: payload.hubUrl.trim().replace(/(?<!\/)\/+$/, ''),
     roomCode: payload.roomCode.trim().toUpperCase(),
     token: payload.token.trim(),
     roomName: payload.roomName?.trim() || undefined,
@@ -46,7 +46,7 @@ export function decodeInviteCode(rawText: string): MagicInvite {
   const validated = MagicInviteSchema.parse(parsed);
   return {
     ...validated,
-    hubUrl: validated.hubUrl.trim().replace(/\/+$/, ''),
+    hubUrl: validated.hubUrl.trim().replace(/(?<!\/)\/+$/, ''),
     roomCode: validated.roomCode.trim().toUpperCase(),
     token: validated.token.trim(),
   };

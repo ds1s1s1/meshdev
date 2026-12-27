@@ -588,6 +588,11 @@ test('11. Magic Invite encode/decode extracts MESH1 code from full chat message'
   assert.equal(decoded.token, 'super-secret-token-123456');
   assert.equal(decoded.roomName, 'Auth Sprint');
   assert.throws(() => decodeInviteCode('no invite here'), /No valid MESH1/);
+  // A pasted invite with a huge run of slashes must not freeze the app.
+  const hubUrl = `http://127.0.0.1:1/${'/'.repeat(100_000)}x`;
+  const started = performance.now();
+  assert.equal(decodeInviteCode(encodeInviteCode({ hubUrl, roomCode: 'ABC123', token: 'secret-token' })).hubUrl, hubUrl);
+  assert.ok(performance.now() - started < 1000);
 });
 
 test('12. Multi-member squad (1 Antigravity + 4 Claude friends), Ready Check & Reassign', async () => {
