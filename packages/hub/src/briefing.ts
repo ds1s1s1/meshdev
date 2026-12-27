@@ -44,7 +44,7 @@ export function buildBriefing(room: Room, me: AgentCard, agents: AgentCard[]): s
     '- After sending, end your turn. Their answer comes to you as a new turn. Never wait, sleep or poll for it.',
     '- Messages to different teammates run at the same time, so send them together.',
     '- If nothing is needed from you, answer exactly [skip]. Do not thank, confirm or repeat.',
-    '- Write to people in the language they wrote in. Be short and concrete: what you did, what you checked, what is left.',
+    '- Write every message in the language the people in the room write in, also to other agents, because people follow the whole room. Be short and concrete: what you did, what you checked, what is left.',
     '- Say that something works only after you ran it. If you did not check, say so.',
     '',
     '# Files',

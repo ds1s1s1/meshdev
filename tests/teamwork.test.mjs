@@ -101,9 +101,19 @@ test('[skip] posts nothing, and one unknown name gets a clear error', async () =
   await say('hi', { targetAgent: worker.id });
   const { message } = await worker.done(await worker.claim(), '[skip]');
   assert.equal(message, null);
+  await say('hi', { targetAgent: worker.id });
+  assert.equal((await worker.done(await worker.claim(), 'Sent it to Omar.\n\n[skip]')).message.body, 'Sent it to Omar.');
   const wrong = await api(lead.token, 'POST', '/messages', { senderId: lead.id, msgType: 'question', targetAgent: 'omar', body: '?' });
   assert.equal(wrong.status, 404);
   assert.match(wrong.json.error, /claude-omar/);
+});
+
+test('agents that join in any order can be told apart by colour', async () => {
+  await join('agy-sara', 'antigravity');
+  await join('agy-omar', 'antigravity');
+  const colors = Object.fromEntries((await snapshot()).agents.map((a) => [a.agentId, a.color]));
+  assert.equal(colors['agy-sara'], '#5EA6FF');
+  assert.equal(new Set(Object.values(colors)).size, 4);
 });
 
 test('"all" reaches everyone', async () => {

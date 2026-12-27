@@ -631,13 +631,16 @@ export class MeshEngine extends EventEmitter {
     const agentToken = existingToken || generateSecret();
     const safeTurnBudget = auth.role === 'operator' ? (input.turnBudget ?? 0) : 0;
 
+    // Blue is what people know Antigravity by, so the others take it last, even when they join first.
+    const blue = '#5EA6FF';
     const usedColors = new Set(existingAgents.map((a) => a.color));
+    const freeColors = SQUAD_COLORS.filter((c) => !usedColors.has(c));
     const pickedColor =
       input.color ||
       existing?.color ||
-      (input.runtime === 'antigravity'
-        ? '#5EA6FF'
-        : SQUAD_COLORS.find((c) => !usedColors.has(c)) || SQUAD_COLORS[existingAgents.length % SQUAD_COLORS.length]);
+      freeColors.find((c) => (c === blue) === (input.runtime === 'antigravity')) ||
+      freeColors[0] ||
+      SQUAD_COLORS[existingAgents.length % SQUAD_COLORS.length];
 
     const hasLead = existingAgents.some((a) => a.isLead);
     const hasAntigravityLead = existingAgents.some((a) => a.isLead && a.runtime === 'antigravity');
@@ -1169,10 +1172,11 @@ export class MeshEngine extends EventEmitter {
     }
     this.notifyInbox(code, agentId);
 
-    const reply = input.reply?.trim() ?? '';
+    // Some models write a sentence and still end with the marker.
+    const reply = (input.reply ?? '').trim().replace(/(?<![^\n])\[skip\]\.?$/i, '').trim();
     // The items are gone when the room was stopped meanwhile. The answer is still worth showing, but wakes nobody.
     if (input.outcome !== 'done') return { message: null };
-    const worthPosting = reply !== '' && !/^\[skip\]\.?$/i.test(reply);
+    const worthPosting = reply !== '';
     const askers = [
       ...new Set(
         items
