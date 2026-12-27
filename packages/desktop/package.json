@@ -20,7 +20,7 @@
     "@meshdev/runner": "*",
     "electron": "45.8.2",
     "electron-builder": "^26.0.12",
-    "esbuild": "^0.25.0"
+    "esbuild": "^0.28.2"
   },
   "build": {
     "electronVersion": "45.8.2",
