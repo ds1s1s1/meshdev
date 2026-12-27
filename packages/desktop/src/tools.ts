@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Runtime, Tools, ToolStatus } from './api.js';
+import type { InstallableTool, Runtime, Tools, ToolStatus } from './api.js';
 
 export type ToolName = keyof Tools;
 
@@ -43,7 +43,7 @@ function isFile(file: string): boolean {
   }
 }
 
-function compareVersions(a: string, b: string): number {
+export function compareVersions(a: string, b: string): number {
   const [x, y] = [a, b].map((name) => (name.match(/\d+/g) ?? []).map(Number));
   for (let i = 0; i < Math.max(x.length, y.length); i++) {
     const diff = (x[i] ?? -1) - (y[i] ?? -1);
@@ -66,6 +66,19 @@ function versionDirs(base: string, prefix = ''): string[] {
   }
 }
 
+const PACKAGES: Record<InstallableTool, string> = {
+  claude: 'Anthropic.ClaudeCode',
+  agy: 'Google.AntigravityCLI',
+  git: 'Git.Git',
+  cloudflared: 'Cloudflare.cloudflared',
+};
+
+/** A program installed a moment ago is not in the PATH this app started with. */
+function fromWinget(tool: InstallableTool, at: Places): string[] {
+  const winget = path.join(at.localAppData, 'Microsoft', 'WinGet');
+  return [path.join(winget, 'Links'), ...versionDirs(path.join(winget, 'Packages'), PACKAGES[tool])].map((dir) => path.join(dir, `${tool}.exe`));
+}
+
 /** Where each tool may be, best first. Installed CLIs come before the copy inside the VS Code extension. */
 function candidates(tool: ToolName, at: Places): string[] {
   const inPath = at.path.flatMap((dir) =>
@@ -78,6 +91,7 @@ function candidates(tool: ToolName, at: Places): string[] {
         path.join(at.home, '.local', 'bin', 'claude.exe'),
         path.join(at.home, '.claude', 'local', 'claude.exe'),
         ...inPath,
+        ...fromWinget('claude', at),
         path.join(at.appData, 'npm', 'claude.cmd'),
         ...versionDirs(path.join(at.home, '.vscode', 'extensions'), 'anthropic.claude-code-').map((dir) =>
           path.join(dir, 'resources', 'native-binary', 'claude.exe')
@@ -92,6 +106,7 @@ function candidates(tool: ToolName, at: Places): string[] {
         path.join(at.localAppData, 'agy', 'bin', 'agy.exe'),
         path.join(at.home, '.local', 'bin', 'agy.exe'),
         ...inPath,
+        ...fromWinget('agy', at),
       ];
     case 'git':
       return [
@@ -229,4 +244,22 @@ export function openSignIn(runtime: Runtime, command: Command, onClosed: () => v
   });
   child.on('error', onClosed);
   child.on('exit', onClosed);
+}
+
+/** Installs a program with winget in a console window the user can read. False when winget is not on this PC. */
+export function openInstaller(tool: InstallableTool, onClosed: () => void): boolean {
+  const apps = path.join(thisPc().localAppData, 'Microsoft', 'WindowsApps');
+  // An app alias cannot be opened as a file, only listed.
+  if (!isWindows || !fs.existsSync(apps) || !fs.readdirSync(apps).includes('winget.exe')) return false;
+  // The window stays open after an error, or nobody could read it.
+  const install = `winget install --id ${PACKAGES[tool]} --exact --source winget || pause`;
+  const child = spawn('cmd.exe', ['/d', '/c', `start "MeshDev" /wait cmd.exe /d /c "${install}"`], {
+    cwd: os.homedir(),
+    windowsVerbatimArguments: true,
+    windowsHide: true,
+    stdio: 'ignore',
+  });
+  child.on('error', onClosed);
+  child.on('exit', onClosed);
+  return true;
 }

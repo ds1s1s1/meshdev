@@ -59,6 +59,8 @@ export interface ToolStatus {
 }
 export type Tools = Record<'claude' | 'agy' | 'git' | 'node' | 'tailscale' | 'cloudflared', ToolStatus>;
 
+export type InstallableTool = 'claude' | 'agy' | 'git' | 'cloudflared';
+
 export interface Invite {
   code: string;
   qrSvg: string;
@@ -111,6 +113,13 @@ export interface MeshApi {
   /** Cached; pass true after the user installs something. */
   getTools(refresh?: boolean): Promise<Tools>;
   pickFolder(): Promise<string | null>;
+  /** Opens the Windows package manager in its own window, where the user sees what it installs. */
+  installTool(tool: InstallableTool): Promise<Result>;
+  /** That window is gone, so getTools has a new answer. */
+  onToolsChanged(cb: () => void): Off;
+  appVersion(): Promise<string>;
+  /** Asks GitHub for the newest release. Runs only when the user presses the button. */
+  checkUpdate(): Promise<Result & { url?: string }>;
 
   listRooms(): Promise<SavedRoom[]>;
   /** Starts the hub, makes the room, saves it and starts the agents. Resolves as soon as the room can be shown. */
@@ -120,7 +129,10 @@ export interface MeshApi {
   openRoom(roomCode: string): Promise<OpenRoom>;
   /** Stops this PC's agents and goes back to the start screen. The room stays saved. */
   leaveRoom(): Promise<void>;
+  /** Takes the room off the list. A room of this PC is also deleted with its messages. Project files stay. */
   forgetRoom(roomCode: string): Promise<void>;
+  /** The user picked a room in the tray menu. */
+  onOpenRoom(cb: (ev: { roomCode: string }) => void): Off;
 
   // Agents on this PC, in the open room.
   startAgent(agent: NewAgent): Promise<LocalAgent>;
@@ -141,11 +153,20 @@ export interface MeshApi {
 
   /** Host only. */
   getInvite(): Promise<Invite>;
+  /** Host only. The old invite stops working, and people and agents that came in with it are out. */
+  renewInvite(): Promise<Invite>;
   startTunnel(): Promise<Result>;
   stopTunnel(): Promise<void>;
   onTunnel(cb: (ev: { status: 'starting' | 'ready' | 'stopped'; url?: string }) => void): Off;
 
+  /** Where a dropped or pasted file is on this PC. Empty for one that only exists in memory. */
+  pathOf(file: File): string;
+  /** Puts a file where the agents can read it, and returns its path inside the project. */
+  attachFile(file: { name: string; path?: string; data?: Uint8Array }): Promise<string>;
+
   gitStatus(projectDir: string): Promise<GitStatus>;
+  /** Starts tracking changes in a folder without Git, so they can be shown and undone. */
+  gitInit(projectDir: string): Promise<Result>;
   /** Uncommitted changes in the folder, new files included. */
   gitWorkingDiff(projectDir: string): Promise<GitDiff>;
   gitDiff(projectDir: string, branch: string): Promise<GitDiff>;

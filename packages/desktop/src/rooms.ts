@@ -210,8 +210,15 @@ export class Rooms {
     return this.inTurn(() => this.agents.leave());
   }
 
+  projectDir(): string {
+    const { seat } = this.agents;
+    if (!seat) throw new UserError(say('افتح غرفة أول.', 'Open a room first.'));
+    return requireFolder(seat.room.projectDir);
+  }
+
   async forget(roomCode: string): Promise<void> {
     if (this.agents.seat?.room.roomCode === roomCode) await this.leave();
+    if (this.store.room(roomCode)?.isHost) (await this.startHub()).engine.deleteRoom(roomCode);
     this.store.data.rooms = this.store.data.rooms.filter((r) => r.roomCode !== roomCode);
     this.store.save();
   }
@@ -255,6 +262,12 @@ export class Rooms {
       url,
       reach: this.tunnel ? 'internet' : (door?.reach ?? 'local'),
     };
+  }
+
+  async renewInvite(): Promise<Invite> {
+    const { room } = this.hosted();
+    (await this.startHub()).engine.renewInvite(room.roomCode);
+    return this.invite();
   }
 
   async startTunnel(): Promise<Result> {

@@ -178,6 +178,10 @@ export class Agents {
     await this.manager.interrupt(this.key(this.mine(agentId).agentId));
   }
 
+  async interruptAll(): Promise<void> {
+    await Promise.allSettled((this.seat?.room.agents ?? []).map((agent) => this.interrupt(agent.agentId)));
+  }
+
   async remove(agentId: string): Promise<void> {
     const { room, hubUrl, token } = this.here();
     const agent = this.mine(agentId);

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 
 function ensureColumn(db: DatabaseSync, table: string, column: string, ddl: string): void {
   const rows = db.prepare(`PRAGMA table_info(${table})`).all();
@@ -18,6 +18,8 @@ export function openMeshDatabase(dbPath: string): DatabaseSync {
 
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL;');
+  // Safe with WAL: a power cut can lose the last moment, never damage the file.
+  db.exec('PRAGMA synchronous = NORMAL;');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
 
@@ -91,12 +93,6 @@ export function openMeshDatabase(dbPath: string): DatabaseSync {
       msg_type,
       body
     );
-
-    CREATE TRIGGER IF NOT EXISTS trg_messages_delete_fts
-    AFTER DELETE ON messages
-    BEGIN
-      DELETE FROM messages_fts WHERE msg_id = old.id;
-    END;
 
     CREATE TABLE IF NOT EXISTS tasks (
       room_code TEXT NOT NULL,
@@ -223,6 +219,8 @@ export function openMeshDatabase(dbPath: string): DatabaseSync {
   ensureColumn(db, 'messages', 'effort', 'effort TEXT');
   ensureColumn(db, 'messages', 'reply_to', 'reply_to INTEGER');
   ensureColumn(db, 'messages', 'recipients_json', "recipients_json TEXT NOT NULL DEFAULT '[]'");
+  // Came in with the invite, so it leaves when the host renews the invite.
+  ensureColumn(db, 'agents', 'invited', 'invited INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'agents', 'last_seen_message_id', 'last_seen_message_id INTEGER NOT NULL DEFAULT 0');
 
   ensureColumn(db, 'tasks', 'expected_files_json', "expected_files_json TEXT NOT NULL DEFAULT '[]'");
@@ -232,5 +230,30 @@ export function openMeshDatabase(dbPath: string): DatabaseSync {
   ensureColumn(db, 'tasks', 'plan_id', 'plan_id TEXT');
   ensureColumn(db, 'tasks', 'merged_at', 'merged_at TEXT');
 
+  // From version 3 the search table shares its row numbers with messages, so one message is found without reading them all.
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version) < 3) {
+    db.exec(`
+      BEGIN;
+      DROP TRIGGER IF EXISTS trg_messages_delete_fts;
+      DELETE FROM messages_fts;
+      INSERT INTO messages_fts (rowid, room_code, msg_id, sender, msg_type, body)
+        SELECT id, room_code, id, sender_name, msg_type, body FROM messages;
+      CREATE TRIGGER trg_messages_delete_fts AFTER DELETE ON messages
+      BEGIN
+        DELETE FROM messages_fts WHERE rowid = old.id;
+      END;
+      PRAGMA user_version = 3;
+      COMMIT;
+    `);
+  }
+
+  // The engine asks the same few dozen questions all day, so each one is compiled once.
+  const compiled = new Map<string, StatementSync>();
+  const prepare = db.prepare.bind(db);
+  db.prepare = (sql) => {
+    let statement = compiled.get(sql);
+    if (!statement) compiled.set(sql, (statement = prepare(sql)));
+    return statement;
+  };
   return db;
 }

@@ -615,3 +615,21 @@ export async function ignoreLocally(projectDir: string, file: string): Promise<v
   const before = await fs.promises.readFile(exclude, 'utf8').catch(() => '');
   await fs.promises.appendFile(exclude, `${before && !before.endsWith('\n') ? '\n' : ''}/${prefix}${file}\n`);
 }
+
+/** What nobody wants in a saved state: downloaded packages, caches and files with passwords. */
+const NEVER_TRACK = ['node_modules/', '.venv/', 'venv/', '__pycache__/', '.next/', '.godot/', '.gradle/', '.env', '.env.*', '!.env.example', 'Thumbs.db', '.DS_Store'];
+
+export async function initRepo(projectDir: string): Promise<Result> {
+  const dir = path.resolve(projectDir);
+  // Every file below the folder is read before each turn, so a whole drive or user folder would never finish.
+  if (!path.relative(dir, os.homedir()).startsWith('..')) {
+    return { ok: false, message: say('هذا المجلد فيه كل ملفاتك. اختر مجلد المشروع نفسه.', 'This folder holds all your files. Use the folder of the project itself.') };
+  }
+  if (await openRepo(dir)) return { ok: true, message: say('التتبع شغال.', 'Change tracking is on.') };
+  const init = await git(dir, ['init', '-b', 'main']);
+  if (!init.ok) return failed(init.err);
+  // Git for Windows rewrites line endings by default, and an undo must bring back the same bytes.
+  await git(dir, ['config', 'core.autocrlf', 'false']);
+  await fs.promises.appendFile(path.join(dir, '.git', 'info', 'exclude'), `${NEVER_TRACK.join('\n')}\n`);
+  return { ok: true, message: say('اشتغل التتبع. من الحين تشوف كل تغيير وتقدر ترجعه.', 'Change tracking is on. From now on you can see every change and undo it.') };
+}

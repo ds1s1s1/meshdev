@@ -343,6 +343,16 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
   };
   engine.on('event', onEngineEvent);
 
+  /** Tokens are only checked when a connection opens, so connections that lost their right to be here are closed. */
+  const dropClients = (code: string, invitedOnly: boolean): void => {
+    for (const [ticket, entry] of wsTickets) if (entry.roomCode === code) wsTickets.delete(ticket);
+    for (const client of wsClients) {
+      if (client.roomCode === code && (!invitedOnly || client.role === 'join')) client.ws.close(4001, 'Removed');
+    }
+  };
+  engine.on('invite-renewed', (code: string) => dropClients(code, true));
+  engine.on('room-deleted', (code: string) => dropClients(code, false));
+
   const server = http.createServer(async (req, res) => {
     const reqOrigin = req.headers.origin;
     setCorsHeaders(req, res);
@@ -918,6 +928,7 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
           requireOperator(auth, 'changing room settings');
           const body = z
             .object({
+              name: z.string().trim().min(1).max(120).optional(),
               ecoMode: z.boolean().optional(),
               humanGates: HumanGatesSchema.partial().optional(),
               webhookUrl: z.string().max(500).nullable().optional(),
@@ -963,7 +974,9 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
         sendJson(res, 400, { error: 'Validation failed', details: err.issues });
         return;
       }
-      sendJson(res, 500, { error: err instanceof Error ? err.message : 'Internal server error' });
+      // The details may hold paths or SQL, which a guest has no use for.
+      console.error('[meshdev-hub]', err);
+      sendJson(res, 500, { error: 'Internal server error' });
     }
   });
 
@@ -1007,7 +1020,8 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
       return;
     }
     const ip = req.socket.remoteAddress || 'unknown';
-    if (!checkRateLimit(`ws:${ip}`, 60)) {
+    // Everyone behind the internet link has the same address, and must not use up the host's own share.
+    if (!checkRateLimit(`ws:${isProxiedRequest(req) ? 'proxied' : ip}`, 60)) {
       socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
       socket.destroy();
       return;

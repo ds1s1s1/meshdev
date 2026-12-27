@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { AgentRoleSchema, SafeCliTokenSchema } from '@meshdev/protocol';
-import { BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron';
+import { app as electronApp, BrowserWindow, dialog, ipcMain, net, Notification, shell } from 'electron';
 import { z } from 'zod';
 import { requireFolder } from './agents.js';
+import { attachFile } from './attachments.js';
 import type { MeshApi, Prefs } from './api.js';
 import {
   commitAndPush,
@@ -11,15 +12,17 @@ import {
   getBranchDiff,
   getGitStatus,
   getWorkingDiff,
+  initRepo,
   listSnapshots,
   mergeBranch,
   restoreSnapshot,
 } from './git-ops.js';
-import type { Call } from './ipc.js';
+import type { Call, Emit } from './ipc.js';
 import { say, setLang, UserError } from './messages.js';
 import type { Rooms } from './rooms.js';
 import type { Store } from './store.js';
-import { CLI_OF, findTool, getTools, openSignIn } from './tools.js';
+import { CLI_OF, findTool, getTools, openInstaller, openSignIn } from './tools.js';
+import { newestRelease } from './update.js';
 
 const None = z.tuple([]);
 const Folder = z.string().max(1000).transform(requireFolder);
@@ -60,7 +63,7 @@ export interface AppWindow {
   icon: string | undefined;
   /** The only page that may use these handlers. */
   origin: string;
-  onLang(): void;
+  emit: Emit;
 }
 
 export function registerHandlers(app: AppWindow, store: Store, rooms: Rooms): void {
@@ -88,7 +91,6 @@ export function registerHandlers(app: AppWindow, store: Store, rooms: Rooms): vo
         Object.assign(store.data, patch);
         store.save();
         setLang(store.data.lang);
-        app.onLang();
         return prefs();
       },
     ],
@@ -105,6 +107,20 @@ export function registerHandlers(app: AppWindow, store: Store, rooms: Rooms): vo
         return picked.filePaths[0] ?? null;
       },
     ],
+
+    installTool: [
+      z.tuple([z.enum(['claude', 'agy', 'git', 'cloudflared'])]),
+      async (tool) => {
+        const opened = openInstaller(tool, () => {
+          void getTools(true).then(() => app.emit('toolsChanged', undefined));
+        });
+        return opened
+          ? { ok: true, message: say('انفتحت نافذة التثبيت. إذا خلصت تتسكر وحدها ونكمّل من هنا.', 'The install window is open. It closes by itself when it is done, and this page continues.') }
+          : { ok: false, message: say('مدير الحزم winget مو موجود على جهازك، ففتحنا لك صفحة التحميل.', 'The winget package manager is not on this PC, so the download page was opened.') };
+      },
+    ],
+    appVersion: [None, async () => electronApp.getVersion()],
+    checkUpdate: [None, () => newestRelease(electronApp.getVersion(), (url, init) => net.fetch(url, init))],
 
     listRooms: [None, async () => rooms.list()],
     createRoom: [
@@ -152,10 +168,17 @@ export function registerHandlers(app: AppWindow, store: Store, rooms: Rooms): vo
     ],
 
     getInvite: [None, () => rooms.invite()],
+    renewInvite: [None, () => rooms.renewInvite()],
     startTunnel: [None, () => rooms.startTunnel()],
     stopTunnel: [None, async () => rooms.stopTunnel()],
 
+    attachFile: [
+      z.tuple([z.object({ name: z.string().min(1).max(300), path: z.string().max(1000).optional(), data: z.instanceof(Uint8Array).optional() })]),
+      (file) => attachFile(rooms.projectDir(), file),
+    ],
+
     gitStatus: [z.tuple([Folder]), getGitStatus],
+    gitInit: [z.tuple([Folder]), initRepo],
     gitWorkingDiff: [z.tuple([Folder]), getWorkingDiff],
     gitDiff: [z.tuple([Folder, Branch]), getBranchDiff],
     gitCommitPush: [z.tuple([Folder, z.string().trim().min(1).max(4000)]), commitAndPush],

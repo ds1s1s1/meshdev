@@ -311,6 +311,25 @@ export class MeshEngine extends EventEmitter {
     this.setMaxListeners(100);
   }
 
+  private inTransaction = false;
+
+  /** All of it is written or none of it. Work started inside another transaction joins that one. */
+  private atomic<T>(work: () => T): T {
+    if (this.inTransaction) return work();
+    this.db.exec('BEGIN IMMEDIATE');
+    this.inTransaction = true;
+    try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    } finally {
+      this.inTransaction = false;
+    }
+  }
+
   private emitWs<T>(
     roomCode: string,
     type: WsEventType,
@@ -361,6 +380,31 @@ export class MeshEngine extends EventEmitter {
   getRoomSecret(roomCode: string): string | null {
     const row = this.db.prepare('SELECT secret FROM rooms WHERE code = ?').get(roomCode.toUpperCase());
     return row ? String(row.secret) : null;
+  }
+
+  /**
+   * Makes the old invite useless. People who came in with it are out, and so are the agents they brought,
+   * because an agent's own token does not depend on the invite.
+   */
+  renewInvite(roomCode: string): string {
+    const code = roomCode.toUpperCase();
+    this.getRoom(code);
+    const secret = generateSecret();
+    const guests = this.db.prepare('SELECT agent_id FROM agents WHERE room_code = ? AND invited = 1').all(code);
+    this.atomic(() => {
+      this.db.prepare('UPDATE rooms SET secret = ?, updated_at = ? WHERE code = ?').run(secret, nowIso(), code);
+      for (const guest of guests) this.kickAgent(code, String(guest.agent_id));
+    });
+    this.emit('invite-renewed', code);
+    return secret;
+  }
+
+  /** Removes the room and everything in it: messages, tasks, plans and artifacts go with it. */
+  deleteRoom(roomCode: string): boolean {
+    const code = roomCode.toUpperCase();
+    const deleted = this.db.prepare('DELETE FROM rooms WHERE code = ?').run(code).changes > 0;
+    if (deleted) this.emit('room-deleted', code);
+    return deleted;
   }
 
   getRoomAuthSecrets(roomCode: string): { secret: string; operatorSecret: string } | null {
@@ -495,6 +539,7 @@ export class MeshEngine extends EventEmitter {
   updateRoomSettings(
     roomCode: string,
     patch: {
+      name?: string;
       ecoMode?: boolean;
       humanGates?: Partial<HumanGates>;
       webhookUrl?: string | null;
@@ -522,10 +567,10 @@ export class MeshEngine extends EventEmitter {
 
     this.db
       .prepare(
-        `UPDATE rooms SET eco_mode = ?, human_gates_json = ?, webhook_url = ?, webhook_type = ?, telegram_chat_id = ?, updated_at = ?
+        `UPDATE rooms SET name = ?, eco_mode = ?, human_gates_json = ?, webhook_url = ?, webhook_type = ?, telegram_chat_id = ?, updated_at = ?
          WHERE code = ?`
       )
-      .run(ecoMode ? 1 : 0, JSON.stringify(humanGates), webhookUrl, webhookType, telegramChatId, nowIso(), code);
+      .run(patch.name?.trim() || current.name, ecoMode ? 1 : 0, JSON.stringify(humanGates), webhookUrl, webhookType, telegramChatId, nowIso(), code);
 
     if (patch.turnBudget !== undefined) return this.addTurnBudget(code, patch.turnBudget - current.turnBudget);
     const room = this.getRoom(code);
@@ -659,8 +704,8 @@ export class MeshEngine extends EventEmitter {
         `INSERT INTO agents (
           room_code, agent_id, name, runtime, owner, role, capabilities_json,
           color, is_lead, activity, ready, model, effort, turn_budget,
-          git_branch, git_commit, status, last_seen_at, agent_token
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'online', ?, ?)
+          git_branch, git_commit, status, last_seen_at, agent_token, invited
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'online', ?, ?, ?)
         ON CONFLICT(room_code, agent_id) DO UPDATE SET
           name = excluded.name,
           runtime = excluded.runtime,
@@ -695,7 +740,8 @@ export class MeshEngine extends EventEmitter {
         input.gitBranch ?? null,
         input.gitCommit ?? null,
         ts,
-        agentToken
+        agentToken,
+        auth.role === 'join' ? 1 : 0
       );
 
     const row = this.db
@@ -889,6 +935,14 @@ export class MeshEngine extends EventEmitter {
     input: MeshSendInput,
     explicitRecipients?: string[]
   ): { message: Message; wakeEmitted: boolean; room: Room } {
+    return this.atomic(() => this.writeMessage(roomCode, input, explicitRecipients));
+  }
+
+  private writeMessage(
+    roomCode: string,
+    input: MeshSendInput,
+    explicitRecipients?: string[]
+  ): { message: Message; wakeEmitted: boolean; room: Room } {
     const code = roomCode.toUpperCase();
     let room = this.getRoom(code);
     const senderAgent = this.getAgent(code, input.senderId);
@@ -931,10 +985,10 @@ export class MeshEngine extends EventEmitter {
     const msgId = Number(result.lastInsertRowid);
     this.db
       .prepare(
-        `INSERT INTO messages_fts (room_code, msg_id, sender, msg_type, body)
-         VALUES (?, ?, ?, ?, ?)`
+        `INSERT INTO messages_fts (rowid, room_code, msg_id, sender, msg_type, body)
+         VALUES (?, ?, ?, ?, ?, ?)`
       )
-      .run(code, msgId, senderName, input.msgType, input.body);
+      .run(msgId, code, msgId, senderName, input.msgType, input.body);
 
     const message = mapMessageRow(this.db.prepare('SELECT * FROM messages WHERE id = ?').get(msgId)!);
     this.emitWs(code, 'message.created', message, targetAgent);
@@ -1079,6 +1133,10 @@ export class MeshEngine extends EventEmitter {
   }
 
   claimInbox(roomCode: string, agentId: string, opts: { recover?: boolean; fresh?: boolean } = {}): InboxClaim {
+    return this.atomic(() => this.takeInbox(roomCode, agentId, opts));
+  }
+
+  private takeInbox(roomCode: string, agentId: string, opts: { recover?: boolean; fresh?: boolean }): InboxClaim {
     const code = roomCode.toUpperCase();
     const room = this.getRoom(code);
     const me = this.getAgent(code, agentId);
@@ -1148,6 +1206,10 @@ export class MeshEngine extends EventEmitter {
   }
 
   finishInbox(roomCode: string, agentId: string, input: InboxDoneInput): { message: Message | null } {
+    return this.atomic(() => this.closeInbox(roomCode, agentId, input));
+  }
+
+  private closeInbox(roomCode: string, agentId: string, input: InboxDoneInput): { message: Message | null } {
     const code = roomCode.toUpperCase();
     const me = this.getAgent(code, agentId);
     if (!me) throw new MeshError(`Agent "${agentId}" not found`, 404);
@@ -1287,9 +1349,9 @@ export class MeshEngine extends EventEmitter {
     const rows = this.db
       .prepare(
         `SELECT m.* FROM messages_fts f
-         JOIN messages m ON m.id = CAST(f.msg_id AS INTEGER)
+         JOIN messages m ON m.id = f.rowid
          WHERE f.room_code = ? AND messages_fts MATCH ?
-         ORDER BY m.id DESC
+         ORDER BY f.rowid DESC
          LIMIT ?`
       )
       .all(code, ftsQuery, Math.max(1, Math.min(100, limit)));
@@ -1875,8 +1937,7 @@ export class MeshEngine extends EventEmitter {
     const createdTasks: Task[] = [];
     const updatedSlices: PlanSlice[] = [];
 
-    this.db.exec('BEGIN');
-    try {
+    this.atomic(() => {
       // Pass 1: create all tasks without dependencies and defer WS events until COMMIT.
       for (const slice of plan.slices) {
         const assigneeAgent = slice.assignee ? this.getAgent(code, slice.assignee) : null;
@@ -1924,11 +1985,7 @@ export class MeshEngine extends EventEmitter {
           "UPDATE plans SET status = 'approved', slices_json = ?, updated_at = ? WHERE room_code = ? AND id = ?"
         )
         .run(JSON.stringify(updatedSlices), nowIso(), code, planId);
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
 
     for (const task of createdTasks) {
       this.emitWs(code, 'task.created', task);

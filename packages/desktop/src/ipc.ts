@@ -12,6 +12,8 @@ export interface Events {
   permission: PermissionAsk;
   permissionClosed: { id: string };
   agentLog: AgentLog;
+  toolsChanged: undefined;
+  openRoom: { roomCode: string };
   tunnel: { status: 'starting' | 'ready' | 'stopped'; url?: string };
 }
 

@@ -129,14 +129,23 @@ function quit(): void {
   app.quit();
 }
 
-function updateTray(): void {
-  tray?.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: say('افتح MeshDev', 'Open MeshDev'), click: showWindow },
-      { type: 'separator' },
-      { label: say('إغلاق نهائي', 'Quit'), click: quit },
-    ])
-  );
+/** Made when it opens, so it always has the newest rooms and the current language. */
+function trayMenu(): Menu {
+  const recent = rooms?.list().slice(0, 5) ?? [];
+  return Menu.buildFromTemplate([
+    { label: say('افتح MeshDev', 'Open MeshDev'), click: showWindow },
+    { type: 'separator' },
+    ...recent.map((room) => ({
+      label: room.roomName.replaceAll('&', '&&'),
+      click: () => {
+        showWindow();
+        emit('openRoom', { roomCode: room.roomCode });
+      },
+    })),
+    ...(recent.length > 0 ? [{ type: 'separator' as const }] : []),
+    { label: say('وقّف وكلائي', 'Stop my agents'), enabled: Boolean(rooms?.agents.seat), click: () => rooms?.agents.interruptAll() },
+    { label: say('إغلاق نهائي', 'Quit'), click: quit },
+  ]);
 }
 
 function createTray(): void {
@@ -144,8 +153,8 @@ function createTray(): void {
   if (!iconFile) return;
   tray = new Tray(iconFile);
   tray.setToolTip('MeshDev');
-  tray.on('double-click', showWindow);
-  updateTray();
+  tray.on('click', showWindow);
+  tray.on('right-click', () => tray?.popUpContextMenu(trayMenu()));
 }
 
 async function start(): Promise<void> {
@@ -177,7 +186,7 @@ async function start(): Promise<void> {
       close: () => (tray ? win?.hide() : quit()),
       icon: iconFile,
       origin: ORIGIN,
-      onLang: updateTray,
+      emit,
     },
     store,
     rooms

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { MeshApi } from './api.js';
 import type { Call, Events } from './ipc.js';
 
@@ -36,6 +36,10 @@ const api: MeshApi = {
   savePrefs: call('savePrefs'),
   getTools: call('getTools'),
   pickFolder: call('pickFolder'),
+  installTool: call('installTool'),
+  onToolsChanged: on('toolsChanged'),
+  appVersion: call('appVersion'),
+  checkUpdate: call('checkUpdate'),
 
   listRooms: call('listRooms'),
   createRoom: call('createRoom'),
@@ -43,6 +47,7 @@ const api: MeshApi = {
   openRoom: call('openRoom'),
   leaveRoom: call('leaveRoom'),
   forgetRoom: call('forgetRoom'),
+  onOpenRoom: on('openRoom'),
 
   startAgent: call('startAgent'),
   stopAgent: call('stopAgent'),
@@ -59,11 +64,16 @@ const api: MeshApi = {
   onAgentLog: on('agentLog'),
 
   getInvite: call('getInvite'),
+  renewInvite: call('renewInvite'),
   startTunnel: call('startTunnel'),
   stopTunnel: call('stopTunnel'),
   onTunnel: on('tunnel'),
 
+  pathOf: (file) => webUtils.getPathForFile(file),
+  attachFile: call('attachFile'),
+
   gitStatus: call('gitStatus'),
+  gitInit: call('gitInit'),
   gitWorkingDiff: call('gitWorkingDiff'),
   gitDiff: call('gitDiff'),
   gitCommitPush: call('gitCommitPush'),

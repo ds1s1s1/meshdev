@@ -44,7 +44,7 @@ before(async () => {
   await esbuild.build({
     stdin: {
       contents: `
-        ${['git-ops', 'store', 'names', 'tools', 'network', 'connect-editor', 'messages', 'rooms'].map((m) => `export * from './${m}.js';`).join('\n')}
+        ${['git-ops', 'store', 'names', 'tools', 'network', 'connect-editor', 'messages', 'rooms', 'attachments', 'update'].map((m) => `export * from './${m}.js';`).join('\n')}
         export { AgentManager } from '@meshdev/runner';`,
       resolveDir: path.join(desktop, 'src'),
       loader: 'ts',
@@ -490,8 +490,56 @@ test('finding the CLIs', () => {
     args: [path.join(home, 'roaming', 'npm', 'node_modules', 'claude', 'cli.js')],
   });
 
+  write(home, 'local/Microsoft/WinGet/Packages/Google.AntigravityCLI_Source_8wekyb/agy.exe', '');
+  assert.match(app.search('agy', at).file, /AntigravityCLI/);
+
   write(home, '.local/bin/claude.exe', '');
   assert.equal(app.search('claude', at).file, path.join(home, '.local', 'bin', 'claude.exe'));
+});
+
+test('attached files', async () => {
+  const project = newDir('project');
+  write(project, 'src/logo.png', 'x');
+  assert.equal(await app.attachFile(project, { name: 'logo.png', path: path.join(project, 'src', 'logo.png') }), 'src/logo.png');
+
+  const outside = path.join(newDir('other'), 'شعار جديد.png');
+  fs.writeFileSync(outside, 'picture');
+  const copied = await app.attachFile(project, { name: path.basename(outside), path: outside });
+  assert.match(copied, /^\.meshdev\/attachments\/\d+-شعار-جديد\.png$/);
+  assert.equal(read(project, copied), 'picture');
+  assert.equal(read(project, '.meshdev/.gitignore'), '*\n');
+
+  const pasted = await app.attachFile(project, { name: '../../evil:name.png', data: new TextEncoder().encode('p') });
+  assert.match(pasted, /^\.meshdev\/attachments\/\d+-[^/]*name\.png$/);
+  await assert.rejects(app.attachFile(project, { name: 'dir', path: path.dirname(outside) }), /not folders/);
+  await assert.rejects(app.attachFile(project, { name: 'big', data: new Uint8Array(31 * 1024 * 1024) }), /30 MB/);
+});
+
+test('turning on change tracking', async () => {
+  const project = newDir('plain');
+  write(project, 'node_modules/big/index.js', '');
+  write(project, '.env', 'KEY=1');
+  write(project, 'app.js', 'one\n');
+  assert.equal((await app.getGitStatus(project)).isRepo, false);
+  assert.equal((await app.initRepo(project)).ok, true);
+  assert.deepEqual((await app.getWorkingDiff(project)).files.map((f) => f.path), ['app.js']);
+  await app.takeSnapshot(project, 'before');
+  write(project, 'app.js', 'two\n');
+  await app.restoreSnapshot(project, (await app.listSnapshots(project))[0].id);
+  assert.equal(read(project, 'app.js'), 'one\n');
+  assert.equal(has(project, '.gitignore'), false);
+  for (const tooMuch of [os.homedir(), path.dirname(os.homedir()), path.parse(os.homedir()).root]) {
+    assert.equal((await app.initRepo(tooMuch)).ok, false, tooMuch);
+  }
+});
+
+test('looking for a newer version', async () => {
+  const release = (tag_name, html_url = 'https://github.com/ds1s1s1/meshdev/releases/tag/x') => async () => ({ ok: true, json: async () => ({ tag_name, html_url }) });
+  assert.match((await app.newestRelease('0.3.0', release('v0.10.0'))).url, /^https:/);
+  assert.equal((await app.newestRelease('0.3.0', release('v0.3.0'))).url, undefined);
+  assert.equal((await app.newestRelease('0.3.0', release('v0.2.9'))).url, undefined);
+  assert.equal((await app.newestRelease('0.3.0', release('v9.0.0', 'https://example.com/'))).url, undefined);
+  assert.equal((await app.newestRelease('0.3.0', async () => ({ ok: false }))).ok, false);
 });
 
 test('starting a program through cmd.exe', { skip: process.platform !== 'win32' }, () => {
@@ -598,6 +646,19 @@ test('rooms', async (t) => {
     assert.equal(specs.at(-1).access, 'read');
     await rooms.agents.remove('agy-sara');
     assert.deepEqual(rooms.list()[0].agents.map((a) => a.agentId), ['claude-sara', 'claude-sara-2']);
+    await rooms.close();
+  });
+
+  await t.test('a renewed invite is a different one, and a forgotten room is really gone', async () => {
+    const { rooms } = open();
+    const extra = await rooms.create({ projectDir: project, ownerName: 'سارة', agents: [] });
+    const [before, after] = [await rooms.invite(), await rooms.renewInvite()];
+    assert.notEqual(before.code, after.code);
+    await rooms.forget(extra.roomCode);
+    assert.equal(rooms.list().some((r) => r.roomCode === extra.roomCode), false);
+    const res = await fetch(`${extra.hubUrl}/api/rooms/${extra.roomCode}`, { headers: { Authorization: `Bearer ${extra.token}` } });
+    assert.equal(res.status, 401);
+    assert.ok(rooms.list().some((r) => r.roomCode === room.roomCode));
     await rooms.close();
   });
 

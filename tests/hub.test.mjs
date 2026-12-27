@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import WebSocket from 'ws';
 import { startHubServer } from '../packages/hub/dist/server.js';
@@ -288,6 +289,91 @@ test('broken, huge and unexpected requests get an error and the hub keeps runnin
   );
   assert.equal(big, 413);
   assert.equal((await fetch(`${t.hub.url}/health`)).status, 200);
+});
+
+test('a renewed invite puts out everyone who came in with the old one, and nobody else', async () => {
+  const room = await t.createRoom();
+  await room.join('guest');
+  const own = await t.api(`${room.base}/agents/join`, { method: 'POST', token: room.operator, body: { agentId: 'own', name: 'Own', runtime: 'claude-code', owner: 'host', role: 'backend', capabilities: [] } });
+  const friend = openWs(room, room.secret, 'nobody');
+  const host = openWs(room, room.operator, 'nobody');
+  await waitFor(() => friend.events.length > 0 && host.events.length > 0);
+  let closed = 0;
+  friend.ws.on('close', (code) => (closed = code));
+
+  const secret = t.hub.engine.renewInvite(room.code);
+  await waitFor(() => closed);
+  assert.equal(closed, 4001);
+  assert.equal(host.ws.readyState, WebSocket.OPEN);
+  assert.equal((await room.get('', room.secret)).status, 401);
+  assert.equal((await room.get('', secret)).status, 200);
+  assert.equal((await room.get('', own.json.agentToken)).status, 200);
+  assert.deepEqual((await room.get()).json.agents.map((a) => a.agentId), ['own']);
+  host.ws.close();
+});
+
+test('deleting a room takes its messages out of the database and the search, and leaves the other rooms', async () => {
+  const [gone, kept] = [await t.createRoom(), await t.createRoom()];
+  for (const room of [gone, kept]) await room.post('/messages', { msgType: 'human_directive', senderId: 'human:sara', body: 'a secret pineapple' });
+  const watcher = openWs(gone, gone.operator, 'nobody');
+  await waitFor(() => watcher.events.length > 0);
+  let closed = false;
+  watcher.ws.on('close', () => (closed = true));
+
+  assert.equal(t.hub.engine.deleteRoom(gone.code), true);
+  assert.equal(t.hub.engine.deleteRoom(gone.code), false);
+  await waitFor(() => closed);
+  assert.equal((await gone.get()).status, 401);
+  assert.equal((await kept.get('/search?q=pineapple')).json.messages.length, 1);
+  const db = new DatabaseSync(path.join(t.dir, 'hub.sqlite'), { readOnly: true });
+  for (const table of ['messages', 'messages_fts']) {
+    assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE room_code = ?`).get(gone.code).n, 0, table);
+  }
+  db.close();
+});
+
+test('a database from before version 0.3 can still be searched, and new messages are found too', async () => {
+  const dbPath = path.join(t.dir, 'old.sqlite');
+  const first = await startHubServer({ port: 0, host: '127.0.0.1', dbPath });
+  const { room } = first.engine.createRoom({ name: 'Old' });
+  const say = (engine, body) => engine.sendMessage(room.code, { senderId: 'human:sara', msgType: 'human_directive', body, artifactIds: [] });
+  say(first.engine, 'apples');
+  say(first.engine, 'old pears');
+  await first.close();
+  // The old table numbered its rows by itself, so they did not match the messages.
+  const db = new DatabaseSync(dbPath);
+  db.exec(`DELETE FROM messages WHERE body = 'apples'; DELETE FROM messages_fts;
+    INSERT INTO messages_fts (room_code, msg_id, sender, msg_type, body) SELECT room_code, id, sender_name, msg_type, body FROM messages;
+    PRAGMA user_version = 0;`);
+  db.close();
+
+  const second = await startHubServer({ port: 0, host: '127.0.0.1', dbPath });
+  say(second.engine, 'new pears');
+  assert.deepEqual(second.engine.searchMessages(room.code, 'pears').map((m) => m.body), ['new pears', 'old pears']);
+  await second.close();
+});
+
+test('a turn that fails halfway leaves nothing behind', async () => {
+  const room = await t.createRoom();
+  await room.join('a1');
+  const { engine } = t.hub;
+  const { deliver } = Object.getPrototypeOf(engine);
+  engine.deliver = () => {
+    throw new Error('disk full');
+  };
+  const res = await room.post('/messages', { msgType: 'human_directive', senderId: 'human:sara', body: 'half' });
+  engine.deliver = deliver;
+  assert.equal(res.status, 500);
+  assert.doesNotMatch(res.text, /disk full/);
+  assert.equal((await room.get()).json.messages.length, 0);
+  assert.equal((await room.post('/messages', { msgType: 'human_directive', senderId: 'human:sara', body: 'whole' })).status, 201);
+});
+
+test('the host can rename a room', async () => {
+  const room = await t.createRoom();
+  assert.equal((await room.post('/settings', { name: '  Shop ' })).json.room.name, 'Shop');
+  assert.equal((await room.post('/settings', { name: ' ' })).status, 400);
+  assert.equal((await room.post('/settings', { ecoMode: true })).json.room.name, 'Shop');
 });
 
 test('every part of a release carries the same version', async (t) => {
