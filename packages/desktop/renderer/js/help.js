@@ -1,5 +1,5 @@
 import { button, h, icon, openDialog } from './dom.js';
-import { t } from './i18n.js';
+import { getLang, t } from './i18n.js';
 import { keyHint } from './palette.js';
 
 const STEPS = [
@@ -41,7 +41,7 @@ export function openHelp(api) {
       )
     ),
     actions: [
-      button(t('help.guide'), { iconName: 'external', onclick: () => api.openExternal('https://github.com/ds1s1s1/meshdev#readme') }),
+      button(t('help.guide'), { iconName: 'external', onclick: () => api.openExternal(`https://github.com/ds1s1s1/meshdev/blob/main/README${getLang() === 'ar' ? '.ar' : ''}.md`) }),
       button(t('help.report'), { kind: 'quiet', onclick: () => api.openExternal('https://github.com/ds1s1s1/meshdev/issues') }),
     ],
   });

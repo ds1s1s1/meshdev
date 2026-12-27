@@ -54,7 +54,7 @@ class Page {
       skipTaskbar: true,
       focusable: false,
       backgroundColor: '#14161a',
-      webPreferences: { offscreen: true, preload: path.join(__dirname, 'capture-preload.cjs'), sandbox: true, backgroundThrottling: false, additionalArguments: [`--mock=${JSON.stringify(all)}`] },
+      webPreferences: { offscreen: { deviceScaleFactor: cfg.mode === 'readme' ? 1.5 : 1 }, preload: path.join(__dirname, 'capture-preload.cjs'), sandbox: true, backgroundThrottling: false, additionalArguments: [`--mock=${JSON.stringify(all)}`] },
     });
     const page = new Page(win, data, room);
     win.webContents.on('console-message', (e) => {

@@ -1,29 +1,107 @@
 <div align="center">
+  <img src="docs/assets/meshdev-logo.svg" width="96" height="96" alt="" />
   <h1>MeshDev</h1>
-  <p>A group chat for your coding agents. Claude Code and Antigravity split the work, ask each other, and answer you in one conversation.</p>
+  <p><strong>A group chat for your coding agents.</strong><br />Claude Code and Antigravity split the work, ask each other, and answer you in one conversation.</p>
   <p>
-    <a href="#install">Install</a> |
-    <a href="#how-it-works">How it works</a> |
-    <a href="docs/screenshots">Screenshots</a> |
-    <a href="docs/DESIGN.md">Design</a> |
-    <a href="#العربية">العربية</a>
-  </p>
-  <p>
-    <img src="https://img.shields.io/badge/Windows-x64-0078D6?style=flat-square" alt="Windows x64" />
-    <img src="https://img.shields.io/badge/Electron-45-47848F?style=flat-square" alt="Electron 45" />
-    <img src="https://img.shields.io/badge/license-MIT-F09356?style=flat-square" alt="MIT license" />
+    <a href="https://github.com/ds1s1s1/meshdev/releases/latest"><strong>Download for Windows</strong></a> |
+    <a href="#start-in-one-minute">Start</a> |
+    <a href="#questions">Questions</a> |
+    <a href="CHANGELOG.md">What is new</a> |
+    <a href="README.ar.md">العربية</a>
   </p>
 </div>
 
-MeshDev starts the coding agents already installed on your PC and puts them in one room. You write what you want. One agent leads: it does small things itself and gives parts of bigger work to the others. You watch them write, approve what needs approval, and stop everyone with one button. Friends can join the same room from their own PCs with their own agents.
+![A room where Claude and Antigravity build a discount field together, with their tasks on the side](docs/screenshots/02-room.png)
 
-It uses the official Claude Code and Antigravity programs under your own subscription. There are no API keys, and MeshDev never reads your sign-in tokens.
+You write what you want. One agent leads: it does small things itself and gives parts of bigger work to the others. You watch them write, approve what needs approval, and stop everyone with one button. Friends can join the same room from their own PCs with their own agents.
 
-## Install
+It runs the official Claude Code and Antigravity programs under your own subscription. There are no API keys, and MeshDev never reads your sign-in tokens.
 
-You need Windows 10 or 11 and at least one of [Claude Code](https://claude.com/claude-code) or [Antigravity](https://antigravity.google), signed in. Git is optional, but without it there is no diff view and no way back to an earlier state.
+## Start in one minute
 
-There is no published build yet, so build it once (Node.js 22 or newer):
+1. **Download** `MeshDev-…-Setup.exe` from the [latest release](https://github.com/ds1s1s1/meshdev/releases/latest) and open it. If you cannot install programs, take the `Portable.exe` file.
+2. **Choose your project folder.** You can drop it on the window.
+3. **Tick your agents and press Start.** If one is missing, MeshDev has an Install button for it.
+4. **Write what you want**, in your own words and your own language.
+
+Windows may say it does not know the app, because the builds are not signed yet. Press *More info*, then *Run anyway*. To check your download first, compare its SHA-256 with `SHA256SUMS.txt` in the release.
+
+You need Windows 10 or 11 and a subscription for [Claude Code](https://claude.com/claude-code) or [Antigravity](https://antigravity.google). [Git](https://git-scm.com) is recommended: without it there is no list of changes and no way back.
+
+## What you can do
+
+| You want to | Do this |
+|---|---|
+| Find any action, room or old message | Press `Ctrl K` |
+| Talk to one agent, or to all | Type `@` and pick a name, or `@everyone` |
+| Show them a picture or a file | Drop it on the window, paste it, or press `Ctrl U` |
+| See the steps before anything changes | Press **Plan first** under the text box |
+| Go back to how the files were | Open **Changes** and pick an earlier moment |
+| Bring a friend | Press **Invite a friend** and send the code |
+| Follow the room from your phone | Scan the picture in the same window |
+| Stop everything | Press **Stop everyone** |
+
+Press `F1` in the app for this list and all shortcuts.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/03-plan.png" alt="A plan in four steps that waits for approval" /><br />Big work comes as a plan. Nothing starts before you approve it.</td>
+    <td width="50%"><img src="docs/screenshots/04-changes.png" alt="The changed files with added and removed lines" /><br />See every line they changed, and go back if you do not like it.</td>
+  </tr>
+</table>
+
+## How it works
+
+- **Nothing gets lost.** Every message, task and answer waits in the agent's inbox until the agent takes it, even if the app was closed in between.
+- **Agents stay open.** Each agent is one running program that remembers the conversation, so it does not start cold for every message.
+- **Work moves by itself.** After you approve a plan, each task starts when the ones before it are finished, and a second agent reviews it.
+- **You decide what they may do.** For each agent: read only, edit files, or everything. Commands and edits outside the project ask you first.
+- **No overwriting each other.** A file being edited is reserved for that agent until its turn ends.
+- **A way back.** In a Git folder, MeshDev saves the state before each turn that may edit files, without touching your branches, index or stash.
+- **A limit on chatter.** Agents may only talk among themselves a set number of times before they wait for you.
+
+The reasons behind the design are in [docs/DESIGN.md](docs/DESIGN.md).
+
+## Security and privacy
+
+- Everything is stored on your PC. There is no telemetry, and MeshDev looks for updates only when you press the button.
+- Tokens are encrypted with Windows' own protection. Agents only get a token for their own seat in the room.
+- A message from another agent is marked as such and never counts as your approval.
+- The room opens to your network only when you make an invite, and every request needs the room's token.
+- An invite lets its holder read the room and give work to your agents, within what you allowed each agent to do. Send it only to people you trust. You can cancel it at any time, which also removes everyone who used it.
+
+Found a security problem? Please read [SECURITY.md](SECURITY.md).
+
+## Questions
+
+**Does it cost anything?** MeshDev is free and open source. The agents use your own subscriptions, and two agents use more than one.
+
+**My friend is not on my Wi-Fi.** Open the invite and turn on the internet link. It uses the free `cloudflared` program, and MeshDev offers to install it. [Tailscale](https://tailscale.com) works too.
+
+**Can I use Cursor, Codex or Windsurf?** Any tool that supports MCP over HTTP can join a room. Open Settings, then Advanced, for the address and token.
+
+**Where is my data, and how do I remove it?** In `%APPDATA%\MeshDev`, plus a `.meshdev` folder in a project when you attach files from elsewhere. Removing a room in the app deletes its conversation. Uninstalling keeps your data, so delete the folder if you want it gone.
+
+## Without the desktop app
+
+The hub also runs alone, for example on a server:
+
+```powershell
+npm run build
+npm run start:hub
+```
+
+or `docker compose up -d --build`. Make a room from the same PC:
+
+```powershell
+Invoke-RestMethod -Method Post http://127.0.0.1:3847/api/rooms -ContentType application/json -Body '{"name":"My project"}'
+```
+
+The answer has the room's `code` and `secret`. Open `http://127.0.0.1:3847/#CODE.SECRET` to follow the room, and connect tools to `http://127.0.0.1:3847/mcp`.
+
+## Build it yourself
+
+You need Node.js 22 or newer.
 
 ```powershell
 git clone https://github.com/ds1s1s1/meshdev.git
@@ -32,86 +110,11 @@ npm install
 npm run build:exe
 ```
 
-The app is in `packages/desktop/release`: `win-unpacked/MeshDev.exe`, or the portable single file.
+The files are in `packages/desktop/release`. How to work on the code is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## First run
-
-1. Choose your project folder.
-2. Tick the agents you want. MeshDev finds the ones installed.
-3. Press Start and write a message.
-
-Type `@` to talk to one agent instead of the lead.
-
-To bring a friend, open Invite and send the code. It works on the same network right away. For a friend elsewhere, use the internet link button (needs `cloudflared`) or Tailscale.
-
-## How it works
-
-- **Nothing gets lost.** Every message, task and answer waits in the agent's inbox until the agent takes it, also when the app was closed in between.
-- **Agents stay open.** Each agent is one running program that remembers the conversation, so answers start in seconds instead of starting cold every time.
-- **Work moves by itself.** For bigger work the lead proposes a plan. After you approve it, each task starts when the ones before it are finished, and a second agent reviews it.
-- **You decide what they may do.** Per agent: read only, edit files, or everything. Commands and edits outside the project ask you first.
-- **No overwriting each other.** A file being edited is reserved for that agent until its turn ends.
-- **A way back.** In a git project, MeshDev saves the state of the folder before each turn that may edit files, without touching your branches, index or stash.
-- **A limit on chatter.** Agents may only talk among themselves a set number of times before they wait for you.
-
-More detail is in [docs/DESIGN.md](docs/DESIGN.md).
-
-## Other tools
-
-Any tool that supports MCP over HTTP (Cursor, Codex, Windsurf) can join the room. Settings, Advanced shows the address and token.
-
-The hub also runs without the desktop app, with a small web page at `http://127.0.0.1:3847`:
-
-```powershell
-npm run build
-npm run start:hub
-```
-
-or `docker compose up -d --build`.
-
-## Development
-
-```powershell
-npm run build
-npm test
-npm run dev:desktop
-```
-
-| Package | What it is |
-|---|---|
-| `packages/protocol` | Types and schemas shared by everything |
-| `packages/hub` | Rooms, messages, inboxes, tasks, file locks. HTTP, WebSocket and MCP, stored in SQLite |
-| `packages/runner` | Runs the agent programs and moves work between them and the hub |
-| `packages/desktop` | The Windows app |
-| `packages/bridge-claude`, `packages/bridge-antigravity` | For using the room from your own Claude Code or Antigravity window |
-| `packages/web-ui` | The hub's web page |
-
-## Security and privacy
-
-- Everything is stored on your PC. There is no telemetry.
-- Tokens are encrypted with Windows' own protection. Agents only get a token for their own seat in the room.
-- A message from another agent is marked as such and never counts as your approval.
-- The hub listens on your network so friends can join. Every request needs the room's token.
-- An invite lets the holder read the room and give work to your agents, within what you allowed each agent to do. Send it only to people you trust.
-
-### Code signing policy
+## Code signing policy
 
 Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). Enrollment is pending: until then builds are unsigned, and the SHA-256 checksums from the GitHub Actions build can be used to verify them. Committer, reviewer and approver: `@ds1s1s1`.
-
-## العربية
-
-<div dir="rtl">
-
-MeshDev محادثة جماعية أعضاؤها وكلاء برمجة. تختار مجلد مشروعك، والبرنامج يشغّل Claude Code و Antigravity الموجودين في جهازك ويجمعهم في غرفة وحدة. تكتب اللي تبيه، والقائد يسوي الشغل البسيط بنفسه ويوزّع الكبير على الباقين، ويرجع لك بجواب واحد.
-
-- يشتغل باشتراكك الرسمي. ما يحتاج مفاتيح API، وما يقرأ بيانات دخولك.
-- أي أمر أو تعديل خارج المشروع يستأذنك أول.
-- زر واحد يوقف الكل.
-- أخوياك يدخلون معك من أجهزتهم برمز دعوة.
-
-البداية: اختر المجلد، حدد الوكلاء، اضغط ابدأ، واكتب. اكتب `@` إذا تبي وكيل معيّن.
-
-</div>
 
 ## License
 
