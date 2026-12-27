@@ -2,6 +2,7 @@ import { avatar, button, confirmDialog, h, icon, iconButton, openDialog, spinner
 import { counts } from './diff.js';
 import { t, formatAgo } from './i18n.js';
 import { textDir } from './markdown.js';
+import { trackingButton } from './tracking.js';
 import { errorText, shortPath } from './words.js';
 
 const GROUPS = [
@@ -234,7 +235,7 @@ export function createWork(ctx) {
     const files = diff?.ok ? diff.files : [];
     count.changes.textContent = files.length || '';
     if (!status.isRepo) {
-      pages.changes.replaceChildren(h('div', { class: 'work-empty' }, h('strong', {}, t('changes.noGit')), h('p', { class: 'muted' }, t('changes.noGitText'))));
+      pages.changes.replaceChildren(h('div', { class: 'work-empty' }, h('strong', {}, t('track.title')), h('p', { class: 'muted' }, t(store.tracking === 'missing' ? 'track.textMissing' : 'track.text')), trackingButton(ctx)));
       return;
     }
     const see = (path) => ctx.openDiff({ title: t('changes.now'), path, load: () => api.gitWorkingDiff(dir) });
@@ -276,6 +277,7 @@ export function createWork(ctx) {
 
   store.on(['tasks', 'locks', 'agents'], drawTasks, signal);
   store.on(['tasks', 'locks', 'message'], changesSoon, signal);
+  store.on('tracking', () => void drawChanges(), signal);
   window.addEventListener('focus', changesSoon, { signal });
   signal.addEventListener('abort', () => clearTimeout(refreshTimer));
   showTab('tasks');

@@ -1,5 +1,6 @@
 import { avatar, button, h, icon, toast } from './dom.js';
 import { t, tNodes } from './i18n.js';
+import { trackingButton } from './tracking.js';
 import { errorText } from './words.js';
 
 const MORE_REPLIES = 20;
@@ -8,6 +9,7 @@ const MORE_REPLIES = 20;
 export function createPinned(ctx) {
   const { store, hub, api, signal } = ctx;
   const el = h('div', { class: 'pinned', 'aria-live': 'assertive' });
+  const laterKey = `untracked:${store.open.projectDir}`;
   let shown = '';
 
   function permissionCard(ask, count) {
@@ -64,20 +66,33 @@ export function createPinned(ctx) {
     return noticeCard('stopped', 'stop', t('stopped.title'), t(store.isHost ? 'stopped.text' : 'stopped.textGuest'), store.isHost && go);
   }
 
+  /** Agents change files, so a folder where nothing can be undone is worth one question. */
+  function trackingCard() {
+    const later = button(t('track.later'), {
+      kind: 'quiet',
+      onclick: () => {
+        localStorage.setItem(laterKey, '1');
+        draw();
+      },
+    });
+    return noticeCard('', 'history', t('track.title'), t(store.tracking === 'missing' ? 'track.textMissing' : 'track.text'), [trackingButton(ctx), later]);
+  }
+
   function draw() {
+    const untracked = store.tracking !== 'on' && !localStorage.getItem(laterKey);
     const asks = [...store.asks.values()];
     const limit = store.room?.status === 'awaiting_approval' && !store.stopped;
-    const now = [asks[0]?.id, asks.length, limit && store.room.turnBudget, store.stopped].join('|');
+    const now = [asks[0]?.id, asks.length, limit && store.room.turnBudget, store.stopped, untracked && store.tracking].join('|');
     // Redrawing an unchanged card would take the focus away from its buttons.
     if (now === shown) return;
     const hadFocus = el.contains(document.activeElement);
     shown = now;
-    el.replaceChildren(...[asks.length > 0 && permissionCard(asks[0], asks.length), store.stopped && stoppedCard(), limit && limitCard()].filter(Boolean));
+    el.replaceChildren(...[asks.length > 0 && permissionCard(asks[0], asks.length), store.stopped && stoppedCard(), limit && limitCard(), untracked && asks.length === 0 && trackingCard()].filter(Boolean));
     // Never onto the next Allow button: a second Enter would approve a command nobody read.
     if (hadFocus) (el.querySelector('.command') ?? ctx.composer.el.querySelector('textarea')).focus();
   }
 
-  store.on(['asks', 'room'], draw, signal);
+  store.on(['asks', 'room', 'tracking'], draw, signal);
   draw();
   return { el };
 }

@@ -1,6 +1,7 @@
 import { avatar, button, confirmDialog, h, icon, iconButton, openDialog, toast } from './dom.js';
 import { t } from './i18n.js';
 import { MODELS, RUNTIMES } from './models.js';
+import { install } from './tracking.js';
 import { agentStatus, errorText } from './words.js';
 
 const WORKING = ['thinking', 'writing', 'tool', 'waiting', 'starting'];
@@ -95,8 +96,11 @@ export async function openAddAgent({ api, store }) {
         type: 'button',
         class: 'choice',
         autofocus: installed,
-        disabled: !installed,
         onclick: async () => {
+          if (!installed) {
+            close();
+            return install(api, info.tool, info.install);
+          }
           for (const c of choices) c.disabled = true;
           problem.hidden = true;
           try {
@@ -110,7 +114,7 @@ export async function openAddAgent({ api, store }) {
         },
       },
       avatar({ name: info.name, runtime, color: info.color }, 36),
-      h('span', { class: 'choice-text' }, h('strong', {}, info.name), h('span', { class: 'muted' }, t(installed ? 'agent.addReady' : 'tool.missing')))
+      h('span', { class: 'choice-text' }, h('strong', {}, info.name), h('span', { class: 'muted' }, t(installed ? 'agent.addReady' : 'agent.addInstall')))
     );
     return btn;
   });

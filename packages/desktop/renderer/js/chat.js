@@ -1,4 +1,4 @@
-import { avatar, h, icon, button, spinner, toast } from './dom.js';
+import { avatar, h, icon, iconButton, spinner, toast } from './dom.js';
 import { t, tNodes, formatDay, formatTime } from './i18n.js';
 import { renderMarkdown, textDir } from './markdown.js';
 import { planCard } from './plan.js';
@@ -10,6 +10,12 @@ const MORE_ITEMS = 30;
 const MAX_ITEMS = 320;
 const GROUP_MS = 5 * 60_000;
 const SYSTEM = 'meshdev';
+const IDEAS = [
+  ['explain', 'book'],
+  ['fix', 'bug'],
+  ['build', 'spark'],
+  ['review', 'check'],
+];
 
 /** The hub writes a few lines for agents that the interface already shows in its own way. */
 function isVisible(msg) {
@@ -150,7 +156,11 @@ export function createChat(ctx) {
     }
     const body = h('div', { class: 'md entry-body' });
     renderMarkdown(body, msg.body);
-    box.append(avatar(agent), agentHead(agent, time), body);
+    const copy = iconButton('copy', t('copy'), async () => {
+      await navigator.clipboard.writeText(msg.body);
+      toast(t('copied'));
+    }, { class: 'icon-btn entry-copy' });
+    box.append(avatar(agent), agentHead(agent, [time, copy]), body);
     return box;
   }
 
@@ -232,6 +242,40 @@ export function createChat(ctx) {
     list.prepend(fragment);
     redraw(joint);
     scroller.scrollTop = scroller.scrollHeight - fromBottom;
+  }
+
+  /** Goes to a message that search found, and loads the conversation back to it first when it is far. */
+  async function showMessage(id) {
+    const key = `m${id}`;
+    if (loading) return;
+    loading = true;
+    older.hidden = false;
+    try {
+      while (store.hasOlder && store.messages.length > 0 && store.messages[0].id > id) {
+        const { messages } = await hub.get(`/messages?before=${store.messages[0].id}&limit=500`);
+        if (signal.aborted) return;
+        store.addOlder(messages);
+      }
+    } catch (err) {
+      toast(errorText(err), 'bad');
+    } finally {
+      older.hidden = true;
+      loading = false;
+    }
+    rebuildEntries();
+    const index = entries.findIndex((e) => e.key === key);
+    if (index < 0) return;
+    stick = false;
+    first = Math.max(0, Math.min(index - MORE_ITEMS, entries.length - FIRST_ITEMS));
+    nodes.clear();
+    list.replaceChildren(...entries.slice(first).map((_, i) => draw(first + i)));
+    const node = nodes.get(key);
+    const box = node.matches('.entry') ? node : node.querySelector('.entry');
+    box.scrollIntoView({ block: 'center' });
+    lastTop = scroller.scrollTop;
+    updateJump();
+    box.classList.add('found');
+    setTimeout(() => box.classList.remove('found'), 2400);
   }
 
   async function loadEarlier() {
@@ -348,8 +392,16 @@ export function createChat(ctx) {
       h(
         'div',
         { class: 'suggestions' },
-        ['empty.idea1', 'empty.idea2', 'empty.idea3'].map((key) => button(t(key), { kind: 'suggestion', onclick: () => ctx.composer.setText(t(key)) }))
-      )
+        IDEAS.map(([name, iconName]) =>
+          h(
+            'button',
+            { type: 'button', class: 'idea', onclick: () => ctx.composer.setText(t(`idea.${name}.ask`)) },
+            icon(iconName, 20),
+            h('span', {}, h('strong', {}, t(`idea.${name}`)), h('span', { class: 'muted' }, t(`idea.${name}.ask`)))
+          )
+        )
+      ),
+      h('p', { class: 'empty-more muted' }, t('empty.more'), ' ', h('button', { type: 'button', class: 'link-btn', onclick: () => ctx.app.openHelp() }, t('empty.help')))
     );
   }
 
@@ -403,6 +455,8 @@ export function createChat(ctx) {
     el,
     redrawAll,
     toBottom,
+    isVisible,
+    showMessage,
     showPlan: (id) => nodes.get(id)?.scrollIntoView({ block: 'center' }),
   };
 }

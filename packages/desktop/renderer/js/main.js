@@ -1,6 +1,8 @@
-import { toast } from './dom.js';
-import { setLang } from './i18n.js';
+import { h, toast } from './dom.js';
+import { openHelp } from './help.js';
+import { setLang, t } from './i18n.js';
 import { HubClient } from './hub.js';
+import { openPalette } from './palette.js';
 import { createRoom } from './room.js';
 import { createSettings } from './settings.js';
 import { getTheme, setTheme } from './shell.js';
@@ -16,7 +18,7 @@ let session = null;
 let screen = null;
 let settings = null;
 
-const app = { api, prefs: null, enterRoom, leaveRoom, openSettings, closeSettings, languageChanged };
+const app = { api, prefs: null, enterRoom, leaveRoom, switchRoom, openSettings, closeSettings, languageChanged, openPalette: showPalette, openHelp: () => openHelp(api) };
 
 /** Every screen gets its own abort signal, which removes all its listeners at once. */
 function build(create, ...args) {
@@ -46,13 +48,75 @@ function enterRoom(open) {
   );
 }
 
-async function leaveRoom() {
-  session.hub.close();
-  for (const off of session.offs) off();
+function endSession() {
+  session?.hub.close();
+  for (const off of session?.offs ?? []) off();
   session = null;
+}
+
+async function leaveRoom() {
+  endSession();
   show();
   await api.leaveRoom().catch((err) => toast(errorText(err), 'bad'));
 }
+
+let switching = false;
+/** The room on screen stays until the other one is open, so a room that cannot open costs nothing. */
+async function switchRoom(roomCode) {
+  if (switching || session?.store.open.roomCode === roomCode) return;
+  switching = true;
+  toast(t('start.opening'));
+  try {
+    const open = await api.openRoom(roomCode);
+    if (settings) closeSettings();
+    endSession();
+    enterRoom(open);
+  } catch (err) {
+    toast(errorText(err), 'bad');
+  } finally {
+    switching = false;
+  }
+}
+
+async function showPalette() {
+  const rooms = await api.listRooms().catch(() => []);
+  const here = session?.store.open.roomCode;
+  const inRoom = settings ? {} : (screen.palette?.() ?? {});
+  openPalette({
+    groups: [
+      ...(inRoom.groups ?? []),
+      { title: t('palette.rooms'), items: rooms.filter((r) => r.roomCode !== here).map((r) => ({ iconName: 'chat', label: r.roomName, note: h('bdi', { class: 'mono', dir: 'ltr' }, r.projectDir), run: () => switchRoom(r.roomCode) })) },
+      {
+        title: t('palette.app'),
+        items: [
+          { iconName: 'settings', label: t('settings.title'), keys: 'Ctrl ,', run: openSettings },
+          { iconName: 'help', label: t('help.title'), keys: 'F1', run: () => openHelp(api) },
+        ],
+      },
+    ],
+    search: inRoom.search,
+  });
+}
+
+// By the place of the key, so the shortcuts also work while the keyboard is on Arabic.
+const KEYS = {
+  KeyK: showPalette,
+  KeyF: showPalette,
+  Comma: () => (settings ? closeSettings() : openSettings()),
+};
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'F1') {
+    e.preventDefault();
+    return openHelp(api);
+  }
+  if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+  const run = KEYS[e.code] ?? (settings ? null : screen?.keys?.[e.code]);
+  if (!run) return;
+  e.preventDefault();
+  if (!e.repeat && !document.querySelector('dialog[open]')) run();
+});
+// A file dropped beside its target must not replace the page.
+for (const type of ['dragover', 'drop']) window.addEventListener(type, (e) => e.preventDefault());
 
 function openSettings() {
   settings?.close();
@@ -79,4 +143,5 @@ window.addEventListener('unhandledrejection', (e) => toast(errorText(e.reason), 
 setTheme(getTheme());
 app.prefs = await api.getPrefs();
 setLang(app.prefs.lang);
+api.onOpenRoom(({ roomCode }) => switchRoom(roomCode));
 show();

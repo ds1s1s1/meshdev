@@ -4,7 +4,7 @@ const byIdOf = (list, key) => new Map(list.map((x) => [x[key], x]));
 
 /**
  * Everything the room screen shows. Views listen to one topic each and redraw only their part:
- * room, agents, message, messages, plan, tasks, locks, stream, asks, connection.
+ * room, agents, message, messages, plan, tasks, locks, stream, asks, connection, tracking.
  */
 export class RoomStore {
   #listeners = new Map();
@@ -25,6 +25,9 @@ export class RoomStore {
     this.asks = new Map();
     this.locals = new Map(open.agents.map((a) => [a.agentId, a]));
     this.connection = 'connecting';
+    /** Files waiting in the composer. Kept here because the screen is drawn again when the language changes. */
+    this.attachments = [];
+    this.tracking = 'on';
     this.hasOlder = true;
   }
 
@@ -61,6 +64,12 @@ export class RoomStore {
     if (state === this.connection) return;
     this.connection = state;
     this.emit('connection');
+  }
+
+  setTracking(state) {
+    if (state === this.tracking) return;
+    this.tracking = state;
+    this.emit('tracking');
   }
 
   setRun(run) {

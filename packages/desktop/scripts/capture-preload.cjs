@@ -20,6 +20,7 @@ const { room, prefs, tools } = mock;
 const local = (id) => room.agents.find((a) => a.agentId === id);
 let asks = mock.asks ?? [];
 let reach = mock.reach ?? 'lan';
+let tracked = !mock.untracked;
 
 contextBridge.exposeInMainWorld('meshdev', {
   minimize: call('minimize'),
@@ -31,12 +32,17 @@ contextBridge.exposeInMainWorld('meshdev', {
   savePrefs: call('savePrefs', (patch) => ({ ...Object.assign(prefs, patch) })),
   getTools: call('getTools', tools),
   pickFolder: call('pickFolder', mock.folder),
+  installTool: call('installTool', result('Opened the install window.')),
+  onToolsChanged: on('toolsChanged'),
+  appVersion: call('appVersion', '0.3.0'),
+  checkUpdate: call('checkUpdate', result('You have the latest version.')),
   listRooms: call('listRooms', mock.rooms ?? []),
   createRoom: call('createRoom', room),
   joinRoom: call('joinRoom', room),
   openRoom: call('openRoom', room),
   leaveRoom: call('leaveRoom'),
   forgetRoom: call('forgetRoom'),
+  onOpenRoom: on('openRoom'),
   startAgent: call('startAgent', (a) => ({ ...(local(a.agentId) ?? { ...room.agents[0], agentId: 'agy-2', name: 'Antigravity 2' }), autoStart: true })),
   stopAgent: call('stopAgent'),
   interruptAgent: call('interruptAgent'),
@@ -54,6 +60,7 @@ contextBridge.exposeInMainWorld('meshdev', {
   onPermissionClosed: on('permissionClosed'),
   onAgentLog: on('agentLog'),
   getInvite: call('getInvite', () => ({ ...mock.invite, reach })),
+  renewInvite: call('renewInvite', () => ({ ...mock.invite, code: `${mock.invite.code}NEW`, reach })),
   startTunnel: call('startTunnel', () => {
     reach = 'internet';
     return result('');
@@ -62,7 +69,13 @@ contextBridge.exposeInMainWorld('meshdev', {
     reach = 'lan';
   }),
   onTunnel: on('tunnel'),
-  gitStatus: call('gitStatus', { isRepo: true, branch: 'main', commitSha: '4c2d1e0', dirtyCount: 3, hasRemote: true }),
+  pathOf: () => '',
+  attachFile: call('attachFile', (file) => `.meshdev/attachments/1700000000000-${file.name}`),
+  gitInit: call('gitInit', () => {
+    tracked = true;
+    return result('Change tracking is on.');
+  }),
+  gitStatus: call('gitStatus', () => ({ isRepo: tracked, branch: 'main', commitSha: '4c2d1e0', dirtyCount: 3, hasRemote: true })),
   gitWorkingDiff: call('gitWorkingDiff', { ok: true, branch: 'main', files: mock.files }),
   gitDiff: call('gitDiff', (dir, branch) => ({ ok: true, branch, files: mock.files.slice(0, 2) })),
   gitCommitPush: call('gitCommitPush', result('Saved.')),

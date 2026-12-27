@@ -520,7 +520,7 @@
 .chat-empty {
   display: grid;
   gap: 6px;
-  padding-block-start: 12vh;
+  padding-block-start: 9vh;
 }
 .chat-empty h2 {
   font-size: 20px;
@@ -528,14 +528,9 @@
 }
 .suggestions {
   display: grid;
-  gap: 8px;
-  justify-items: start;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
   margin-block-start: 12px;
-}
-.btn.suggestion {
-  white-space: normal;
-  text-align: start;
-  font-weight: 400;
 }
 
 /* Text written by agents and people */
@@ -1388,5 +1383,164 @@
   }
   .keys {
     visibility: hidden;
+  }
+}
+
+/* Files and the plan switch in the composer */
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px 0;
+}
+.chips:empty {
+  display: none;
+}
+.chips li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-inline: 10px 2px;
+  border-radius: 8px;
+  background: var(--hover);
+  font-size: 13px;
+}
+.chips .icon-btn {
+  width: 26px;
+  height: 26px;
+}
+.composer-row > .icon-btn {
+  width: 30px;
+  height: 30px;
+}
+.plan-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-height: 28px;
+  padding-inline: 9px;
+  border-radius: 7px;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.plan-btn:hover {
+  background: var(--hover);
+}
+.plan-btn[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+.drop-hint {
+  position: absolute;
+  z-index: 4;
+  inset: 10px;
+  display: none;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  border: 2px dashed var(--accent);
+  border-radius: 14px;
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 500;
+  pointer-events: none;
+}
+.dropping .drop-hint {
+  display: grid;
+}
+
+/* First steps in an empty room */
+
+.idea {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+}
+.idea:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.idea .icon {
+  margin-block-start: 1px;
+  color: var(--accent);
+}
+.idea > span {
+  display: grid;
+  gap: 1px;
+}
+.idea strong {
+  font-weight: 600;
+}
+.idea .muted {
+  font-size: 13px;
+}
+.empty-more {
+  margin-block-start: 8px;
+}
+
+.entry-copy {
+  margin-block: -4px;
+  width: 26px;
+  height: 26px;
+  opacity: 0;
+}
+.entry-copy .icon {
+  width: 15px;
+  height: 15px;
+}
+.entry:hover .entry-copy,
+.entry-copy:focus-visible {
+  opacity: 1;
+}
+.entry.found {
+  border-radius: 10px;
+  animation: found 2.4s;
+}
+@keyframes found {
+  0%,
+  60% {
+    background: var(--accent-soft);
+    box-shadow: 0 0 0 8px var(--accent-soft);
+  }
+}
+.menu hr {
+  height: 1px;
+  margin: 6px 0;
+  border: 0;
+  background: var(--line);
+}
+.menu-title {
+  padding: 8px 10px 3px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.menu button bdi {
+  overflow: hidden;
+  max-width: 280px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.invite-renew {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding-block-start: 14px;
+  border-block-start: 1px solid var(--line);
+  font-size: 13px;
+}
+
+@media (max-width: 1119px) {
+  .search-btn kbd,
+  .plan-btn span {
+    display: none;
   }
 }

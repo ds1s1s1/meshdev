@@ -2,6 +2,7 @@ import { avatar, button, confirmDialog, h, icon, iconButton, spinner, toast } fr
 import { formatAgo, t } from './i18n.js';
 import { RUNTIMES } from './models.js';
 import { titlebar } from './shell.js';
+import { install } from './tracking.js';
 import { errorText } from './words.js';
 
 /** Kept while the user changes the language or visits the settings. */
@@ -98,14 +99,14 @@ export function createStart(app) {
       'div',
       { class: `agent-card${tool && !tool.installed ? ' missing' : ''}` },
       h('label', {}, avatar({ name: info.name, runtime, color: info.color }, 40), h('span', { class: 'agent-card-text' }, h('strong', {}, info.name), state), box),
-      tool && !tool.installed && h('div', { class: 'row' }, button(t('tool.get'), { kind: 'small', iconName: 'external', onclick: () => api.openExternal(info.install) }), button(t('tool.again'), { kind: 'small quiet', iconName: 'refresh', onclick: () => loadTools(true) })),
+      tool && !tool.installed && h('div', { class: 'row' }, button(t('tool.get'), { kind: 'small primary', iconName: 'down', onclick: () => install(api, info.tool, info.install).catch((err) => toast(errorText(err), 'bad')) }), button(t('tool.again'), { kind: 'small quiet', iconName: 'refresh', onclick: () => loadTools(true) })),
       tool?.installed && tool.signedIn === false && h('div', { class: 'row' }, signIn)
     );
   }
 
   const drawCards = () => cards.replaceChildren(...Object.entries(RUNTIMES).map(([runtime, info]) => agentCard(runtime, info)));
 
-  async function loadTools(refresh = false) {
+  async function loadTools(refresh = false, chooseAll = refresh) {
     tools = null;
     drawCards();
     try {
@@ -115,7 +116,7 @@ export function createStart(app) {
       return;
     }
     const installed = Object.keys(RUNTIMES).filter((r) => tools[RUNTIMES[r].tool].installed);
-    if (!form.chosen || refresh) form.chosen = new Set(installed);
+    if (!form.chosen || chooseAll) form.chosen = new Set(installed);
     drawCards();
   }
 
@@ -209,7 +210,7 @@ export function createStart(app) {
               h('span', { class: 'faces' }, room.agents.slice(0, 3).map((a) => avatar({ name: a.name, runtime: a.runtime, color: RUNTIMES[a.runtime].color }, 24)))
             ),
             iconButton('close', t('recent.forget', { name: room.roomName }), async () => {
-              if (!(await confirmDialog({ title: t('recent.forgetTitle', { name: room.roomName }), text: t('recent.forgetText'), yes: t('recent.forgetYes'), no: t('cancel'), danger: true }))) return;
+              if (!(await confirmDialog({ title: t('recent.forgetTitle', { name: room.roomName }), text: t(room.isHost ? 'recent.forgetHost' : 'recent.forgetText'), yes: t('recent.forgetYes'), no: t('cancel'), danger: true }))) return;
               await api.forgetRoom(room.roomCode).catch((err) => toast(errorText(err), 'bad'));
               void loadRecent();
             })
@@ -222,7 +223,7 @@ export function createStart(app) {
   const el = h(
     'div',
     { class: 'view start' },
-    titlebar({ api, signal, start: h('span', { class: 'app-name' }, 'MeshDev'), end: iconButton('settings', t('settings.title'), () => app.openSettings()) })
+    titlebar({ api, signal, start: h('span', { class: 'app-name' }, 'MeshDev'), end: [iconButton('help', t('help.title'), () => app.openHelp()), iconButton('settings', t('settings.title'), () => app.openSettings())] })
   );
   const page = h(
     'main',
@@ -244,11 +245,22 @@ export function createStart(app) {
   );
   el.append(h('div', { class: 'start-scroll' }, page));
 
+  // A folder dropped from Explorer is quicker than looking for it in a dialog.
+  el.addEventListener('drop', (e) => {
+    const entry = e.dataTransfer?.items[0]?.webkitGetAsEntry();
+    if (busy || !entry) return;
+    if (!entry.isDirectory) return fail(t('start.dropFolder'));
+    form.projectDir = api.pathOf(e.dataTransfer.files[0]);
+    problem.hidden = true;
+    drawFolder();
+  });
+  signal.addEventListener('abort', api.onToolsChanged(() => loadTools(false, true)));
+
   setMode(form.mode);
   drawFolder();
   void loadTools();
   void loadRecent();
-  return { el };
+  return { el, palette: () => ({ groups: [{ title: t('palette.actions'), items: [{ iconName: 'folder', label: t('start.pick'), run: pickFolder }, { iconName: 'invite', label: t('start.join'), run: () => (setMode('join'), invite.focus()) }] }] }) };
 }
 
 /** Shown before the first room: a short made-up chat says faster than a paragraph what the app is. */

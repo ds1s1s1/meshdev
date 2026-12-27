@@ -3,7 +3,7 @@
  *
  *   node scripts/capture-screenshots.mjs                         the README pictures, into docs/screenshots
  *   node scripts/capture-screenshots.mjs <folder> room:ar:light:small ...   chosen scenes, into a folder
- *   node scripts/capture-screenshots.mjs --check [folder]        tries the main actions, prints what fails and saves a picture of it
+ *   node scripts/capture-screenshots.mjs --check [folder] [part of a name]   tries the main actions, prints what fails and saves a picture of it
  */
 import fs from 'node:fs';
 import os from 'node:os';

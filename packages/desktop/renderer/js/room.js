@@ -1,13 +1,15 @@
-import { button, h, icon, iconButton, toast } from './dom.js';
+import { button, h, icon, iconButton, openDialog, toast } from './dom.js';
 import { createChat, isMine } from './chat.js';
 import { createComposer } from './composer.js';
 import { createDiffPage } from './diff.js';
 import { t } from './i18n.js';
 import { openInvite } from './invite.js';
-import { createPeople } from './people.js';
+import { keyHint } from './palette.js';
+import { createPeople, openAddAgent } from './people.js';
 import { createPinned } from './pinned.js';
 import { titlebar } from './shell.js';
 import { playTone } from './sound.js';
+import { readTracking } from './tracking.js';
 import { createWork } from './work.js';
 import { errorText } from './words.js';
 
@@ -45,15 +47,15 @@ export function createRoom(app, session) {
 
   const roomName = h('bdi', {});
   const menu = h('button', { type: 'button', class: 'room-menu', 'aria-haspopup': 'menu', onclick: openMenu }, roomName, icon('chevron', 16));
-  const problem = h('div', { class: 'connection', role: 'status', hidden: true }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), t('connection.lost'));
+  const problem = h('div', { class: 'connection', role: 'status', hidden: true });
   const stop = button('', { onclick: stopOrResume });
   const workBtn = iconButton('panel', t('work.toggle'), () => toggleWork(!el.classList.contains('with-work')));
   const bar = titlebar({
     api,
     signal,
     start: menu,
-    middle: problem,
-    end: [stop, workBtn, iconButton('settings', t('settings.title'), () => app.openSettings())],
+    middle: [h('button', { type: 'button', class: 'search-btn', onclick: () => app.openPalette() }, icon('search', 16), h('span', {}, t('palette.open')), keyHint('Ctrl K')), problem],
+    end: [stop, workBtn, iconButton('help', t('help.title'), () => app.openHelp()), iconButton('settings', t('settings.title'), () => app.openSettings())],
   });
 
   /** The host stops the whole room. A guest can only stop the agents on this PC. */
@@ -80,11 +82,35 @@ export function createRoom(app, session) {
   function drawConnection() {
     clearTimeout(lostTimer);
     // A break shorter than this heals by itself and is not worth worrying anyone.
-    if (store.connection === 'lost') lostTimer = setTimeout(() => (problem.hidden = false), 1500);
-    else problem.hidden = true;
+    const { connection } = store;
+    const show = () => {
+      problem.replaceChildren(connection === 'refused' ? icon('warn', 16) : h('span', { class: 'spinner', 'aria-hidden': 'true' }), t(`connection.${connection}`));
+      problem.hidden = false;
+    };
+    problem.hidden = true;
+    if (connection === 'refused') show();
+    else if (connection === 'lost') lostTimer = setTimeout(show, 1500);
   }
 
-  function openMenu() {
+  function rename() {
+    const name = h('input', { type: 'text', dir: 'auto', maxlength: 120, 'aria-label': t('menu.renameLabel'), value: store.room.name });
+    const save = button(t('save'), {
+      kind: 'primary',
+      onclick: () =>
+        run(save, async () => {
+          if (!name.value.trim()) return name.focus();
+          const { room } = await hub.post('/settings', { name: name.value.trim() });
+          store.apply({ type: 'room.updated', payload: room });
+          close();
+        }),
+    });
+    name.addEventListener('keydown', (e) => e.key === 'Enter' && !e.isComposing && save.click());
+    const { close } = openDialog({ title: t('menu.rename'), closeLabel: t('close'), body: name, actions: [save] });
+    name.select();
+  }
+
+  async function openMenu() {
+    const others = (await api.listRooms().catch(() => [])).filter((r) => r.roomCode !== store.open.roomCode).slice(0, 5);
     const item = (label, iconName, onclick) =>
       h(
         'button',
@@ -114,7 +140,10 @@ export function createRoom(app, session) {
       },
       h('p', { class: 'menu-path mono', dir: 'ltr' }, store.open.projectDir),
       item(t('menu.folder'), 'folder', () => api.openFolder(store.open.projectDir)),
+      store.isHost && store.room && item(t('menu.rename'), 'edit', rename),
       store.isHost && item(t('invite.open'), 'invite', ctx.openInvite),
+      others.length > 0 && [h('p', { class: 'menu-title' }, t('menu.switch')), others.map((r) => item(h('bdi', {}, r.roomName), 'chat', () => app.switchRoom(r.roomCode)))],
+      h('hr', {}),
       item(t('menu.leave'), 'exit', () => app.leaveRoom())
     );
     box.addEventListener('toggle', (e) => e.newState === 'closed' && box.remove());
@@ -192,5 +221,53 @@ export function createRoom(app, session) {
   fitWork();
   if (store.messages.length > 0 || store.room) chat.redrawAll();
 
-  return { el, focus: () => composer.focus() };
+  const track = () => readTracking(ctx).catch(() => {});
+  signal.addEventListener('abort', api.onToolsChanged(track));
+  void track();
+
+  // --- Files dropped anywhere in the room ---
+
+  let depth = 0;
+  const carriesFiles = (e) => e.dataTransfer?.types.includes('Files');
+  const over = (change) => (e) => {
+    if (!carriesFiles(e)) return;
+    depth = Math.max(0, depth + change);
+    el.classList.toggle('dropping', depth > 0);
+  };
+  el.addEventListener('dragenter', over(1));
+  el.addEventListener('dragleave', over(-1));
+  el.addEventListener('drop', (e) => {
+    depth = 0;
+    el.classList.remove('dropping');
+    if (carriesFiles(e)) void composer.attach([...e.dataTransfer.files]);
+  });
+  body.append(h('div', { class: 'drop-hint', 'aria-hidden': 'true' }, icon('attach', 26), t('attach.drop')));
+
+  const togglePanel = () => toggleWork(!el.classList.contains('with-work'));
+  function palette() {
+    const entry = (label, iconName, run, keys) => ({ label, iconName, run, keys });
+    return {
+      groups: [
+        {
+          title: t('palette.actions'),
+          items: [
+            entry(t('attach.add'), 'attach', composer.pickFiles, 'Ctrl U'),
+            entry(t('composer.planFirst'), 'plan', composer.togglePlan, 'Ctrl P'),
+            entry(t('agent.add'), 'plus', () => openAddAgent(ctx)),
+            store.isHost && entry(t('invite.open'), 'invite', ctx.openInvite),
+            entry(t('changes.see'), 'history', () => (toggleWork(true), work.showTab('changes'))),
+            entry(t('work.toggle'), 'panel', togglePanel, 'Ctrl B'),
+            entry(t('menu.folder'), 'folder', () => api.openFolder(store.open.projectDir)),
+            store.isHost && entry(t('menu.rename'), 'edit', rename),
+            entry(stop.textContent, store.stopped && store.isHost ? 'play' : 'stop', stopOrResume),
+            entry(t('menu.leave'), 'exit', () => app.leaveRoom()),
+          ].filter(Boolean),
+        },
+        { title: t('palette.agents'), items: composer.handles().map(({ agent, handle }) => ({ agent, label: t('palette.writeTo', { name: handle }), run: () => composer.mention(handle) })) },
+      ],
+      search: async (query) => (await hub.get(`/search?q=${encodeURIComponent(query)}`)).messages.filter(chat.isVisible).map((msg) => ({ msg, run: () => chat.showMessage(msg.id) })),
+    };
+  }
+
+  return { el, focus: () => composer.focus(), palette, keys: { KeyB: togglePanel, KeyU: composer.pickFiles, KeyP: composer.togglePlan } };
 }

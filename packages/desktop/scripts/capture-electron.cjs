@@ -49,8 +49,12 @@ class Page {
       width,
       height,
       frame: false,
+      // Drawn in memory only: a window on screen would interrupt whoever is using this PC.
+      show: false,
+      skipTaskbar: true,
+      focusable: false,
       backgroundColor: '#14161a',
-      webPreferences: { preload: path.join(__dirname, 'capture-preload.cjs'), sandbox: true, backgroundThrottling: false, additionalArguments: [`--mock=${JSON.stringify(all)}`] },
+      webPreferences: { offscreen: true, preload: path.join(__dirname, 'capture-preload.cjs'), sandbox: true, backgroundThrottling: false, additionalArguments: [`--mock=${JSON.stringify(all)}`] },
     });
     const page = new Page(win, data, room);
     win.webContents.on('console-message', (e) => {
@@ -218,6 +222,29 @@ const scenes = {
     await page.click('.room-menu');
     await page.wait('.menu');
   },
+  palette: async (page) => {
+    await page.enter();
+    await page.wait('.entry');
+    await page.click('.search-btn');
+    await page.wait('.palette-item');
+  },
+  search: async (page) => {
+    await scenes.palette(page);
+    await page.type('server');
+    await page.wait('.palette-item .muted');
+  },
+  help: async (page) => {
+    await page.wait('.start-form');
+    await page.click('button:has(> .icon-help)');
+    await page.wait('.help-keys');
+  },
+  untracked: async (page) => {
+    await page.enter();
+    await page.wait('.notice');
+    await page.run(`(() => { const d = new DataTransfer(); d.items.add(new File(['x'], 'menu.png')); d.items.add(new File(['x'], 'prices.csv')); document.querySelector('.room').dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true })); })()`);
+    await page.click('.plan-btn');
+    await page.wait('.chips li:nth-child(2)');
+  },
   trouble: async (page) => {
     await page.enter();
     await page.wait('.person');
@@ -266,6 +293,7 @@ const setups = {
   'start-first': () => ({ rooms: [], prefs: (d) => ({ ...d.mock.prefs, ownerName: '' }) }),
   'start-missing': () => ({ tools: missing }),
   empty: () => ({ room: 'empty' }),
+  untracked: () => ({ room: 'empty', untracked: true }),
   plan: () => ({ room: 'plan' }),
   revise: () => ({ room: 'plan' }),
   limit: () => ({ room: 'empty' }),

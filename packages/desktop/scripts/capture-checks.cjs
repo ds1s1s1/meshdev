@@ -125,6 +125,40 @@ module.exports = async ({ Page, cfg, problems, sleep, BIG }) => {
       await page.click('.notice.stopped .btn');
       await until('running again', async () => (await state()) === false && (await page.run(`!document.querySelector('.notice.stopped')`)));
     },
+    'the command menu opens by keyboard, runs a command and finds a message': async () => {
+      await open('busy');
+      const closed = () => until('a closed menu', () => page.run(`!document.querySelector('.palette')`));
+      const planFirst = () => page.run(`document.querySelector('.plan-btn').getAttribute('aria-pressed')`);
+      await page.key('K', ['control']);
+      await page.wait('.palette [role=option]');
+      await page.type('plan first');
+      await page.key('Enter');
+      await closed();
+      assert.equal(await planFirst(), 'true');
+      await page.key('P', ['control']);
+      assert.equal(await planFirst(), 'false');
+      await page.key('F', ['control']);
+      await page.wait('.palette');
+      await page.type('applyDiscount');
+      await until('a message', () => page.run(`[...document.querySelectorAll('.palette [role=option]')].some((o) => o.textContent.includes('applyDiscount'))`));
+      await page.key('Enter');
+      await closed();
+    },
+    'a dropped file and "plan first" go with the message, and the chat hides the instruction': async () => {
+      await open('empty');
+      await page.run(`(() => { const d = new DataTransfer(); d.items.add(new File(['a,b'], 'prices.csv')); document.querySelector('.room').dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true })); })()`);
+      await page.wait('.chips li');
+      await page.click('.plan-btn');
+      await page.type('Use these prices');
+      await page.key('Enter');
+      await until('the message on the hub', async () => /Use these prices/.test((await messages()).at(-1)?.body));
+      const { body } = (await messages()).at(-1);
+      assert.match(body, /prices\.csv/);
+      assert.match(body, /mesh_plan/);
+      await until('the message on screen', async () => (await text('.chat-list')).includes('Use these prices'));
+      assert.doesNotMatch(await text('.chat-list'), /mesh_plan/);
+      assert.equal(await page.run(`document.querySelectorAll('.chips li').length`), 0);
+    },
     'an approved plan starts': async () => {
       await open('plan');
       await page.click('.plan .btn.primary');
@@ -170,6 +204,7 @@ module.exports = async ({ Page, cfg, problems, sleep, BIG }) => {
       await until('the message on the hub', async () => (await messages()).at(-1).body === 'Do not lose this');
       await page.type('A draft for later');
       await page.run(`document.querySelector('.room-menu').click()`);
+      await page.wait('.menu [role=menuitem]');
       await page.run(`[...document.querySelectorAll('.menu [role=menuitem]')].at(-1).click()`);
       await page.wait('.start-form');
       await page.enter();
@@ -222,7 +257,9 @@ module.exports = async ({ Page, cfg, problems, sleep, BIG }) => {
     },
   };
 
+  const wanted = new RegExp(cfg.only[1] ?? '');
   for (const [name, check] of Object.entries(checks)) {
+    if (!wanted.test(name)) continue;
     try {
       await check();
       console.log('ok  ', name);
@@ -232,5 +269,5 @@ module.exports = async ({ Page, cfg, problems, sleep, BIG }) => {
       await page.shot(`FAIL ${name.slice(0, 40).replace(/\W+/g, ' ')}`).catch(() => undefined);
     }
   }
-  page.close();
+  page?.close();
 };

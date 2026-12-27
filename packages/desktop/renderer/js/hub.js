@@ -39,7 +39,7 @@ export class HubClient {
   get = (path) => this.request('GET', path);
   post = (path, body = {}) => this.request('POST', path, body);
 
-  /** `onEvent` gets every hub event, starting with a full snapshot. `onState` gets 'live' or 'lost'. */
+  /** `onEvent` gets every hub event, starting with a full snapshot. `onState` gets 'live', 'lost', or 'refused' when the invite was cancelled or the room is gone. */
   connect(onEvent, onState) {
     this.onEvent = onEvent;
     this.onState = onState;
@@ -70,8 +70,10 @@ export class HubClient {
       socket.onclose = () => {
         if (socket === this.#socket) this.#again();
       };
-    } catch {
-      this.#again();
+    } catch (err) {
+      if (err.status !== 401) return this.#again();
+      // The room said no, so asking again would only repeat the answer.
+      if (!this.#closed) this.onState('refused');
     }
   }
 

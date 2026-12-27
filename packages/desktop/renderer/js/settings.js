@@ -86,6 +86,8 @@ export function createSettings(app, session) {
       store.apply({ type: 'room.updated', payload: res.room });
       toast(t('saved'));
     };
+    const roomName = h('input', { type: 'text', dir: 'auto', maxlength: 120, 'aria-label': t('settings.roomName'), value: room.name, disabled: !isHost });
+    roomName.addEventListener('change', () => (roomName.value.trim() ? patch({ name: roomName.value.trim() }).catch(fail) : (roomName.value = store.room.name)));
     const gate = (key) =>
       toggle(
         t(`settings.${key}`),
@@ -107,6 +109,7 @@ export function createSettings(app, session) {
     return section(
       t('settings.room'),
       !isHost && h('p', { class: 'muted' }, t('settings.hostOnly')),
+      row(t('settings.roomName'), null, roomName),
       row(t('settings.limit'), t('settings.limitText'), limit),
       row(t('settings.beforeExecute'), t('settings.beforeExecuteText'), gate('beforeExecute')),
       row(t('settings.beforeMerge'), t('settings.beforeMergeText'), gate('beforeMerge'))
@@ -138,6 +141,17 @@ export function createSettings(app, session) {
       say(await api.saveReportFile({ defaultName: `meshdev-${store.open.roomCode}.${format}`, content, format }));
     });
   const help = section(t('settings.help'), row(t('check.title'), t('check.text'), doctor), results, store && row(t('report.title'), t('report.text'), h('div', { class: 'row' }, report('md'), report('html'))));
+
+  // --- The app itself ---
+
+  const version = h('bdi', { class: 'mono', dir: 'ltr' });
+  void api.appVersion().then((v) => (version.textContent = v));
+  const update = act(t('about.check'), async () => {
+    const res = await api.checkUpdate();
+    say(res);
+    if (res.url) update.replaceWith(button(t('about.get'), { kind: 'primary', iconName: 'external', onclick: () => api.openExternal(res.url) }));
+  });
+  const about = section(t('about.title'), row(['MeshDev ', version], t('about.text'), update), row(t('help.title'), t('about.help'), button(t('about.open'), { iconName: 'help', onclick: () => app.openHelp() })));
 
   // --- Advanced ---
 
@@ -202,7 +216,7 @@ export function createSettings(app, session) {
     'div',
     { class: 'view settings', onkeydown: (e) => e.key === 'Escape' && app.closeSettings() },
     titlebar({ api, signal, start: h('button', { type: 'button', class: 'btn quiet back', onclick: () => app.closeSettings() }, icon('back'), h('span', {}, t('back'))) }),
-    h('main', { class: 'settings-page' }, h('h1', {}, t('settings.title')), general, store?.room && roomSection(), help, store?.room && advanced())
+    h('main', { class: 'settings-page' }, h('h1', {}, t('settings.title')), general, store?.room && roomSection(), help, about, store?.room && advanced())
   );
   return { el, focus: () => el.querySelector('.back').focus({ focusVisible: false }) };
 }

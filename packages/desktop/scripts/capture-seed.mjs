@@ -249,7 +249,7 @@ export function seed(hub, lang, long = 0) {
   });
   const run = (r, a) => ({ key: `${r.code}:${a.agentId}`, roomCode: r.code, agentId: a.agentId, runtime: a.runtime, phase: 'idle', detail: '', sessionId: null, agentToken: null, error: null, cooldownUntil: null, lastTurnMs: null, turns: 3 });
   const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
-  const other = (roomName, dir, minutes, agents) => ({ roomCode: roomName, roomName, isHost: true, projectDir: dir, lastOpenedAt: ago(minutes), agents: agents.map((a) => local(a)) });
+  const other = (roomName, dir, minutes, agents, roomCode = roomName) => ({ roomCode, roomName, isHost: true, projectDir: dir, lastOpenedAt: ago(minutes), agents: agents.map((a) => local(a)) });
 
   return {
     text: x,
@@ -260,7 +260,7 @@ export function seed(hub, lang, long = 0) {
       prefs: { lang, ownerName: x.owner, muted: true },
       tools: { claude: tool('2.1.354 (Claude Code)'), agy: tool('1.2.9'), git: tool('2.52.0'), node: tool('v22.22.0'), tailscale: tool(), cloudflared: tool('2026.6.1') },
       folder: 'C:/projects/coffee-shop',
-      rooms: [other(x.room, 'C:/projects/coffee-shop', 12, [mine, agy]), other(x.other1, 'C:/projects/my-site', 60 * 20, [mine]), other(x.other2, 'D:/work/budget', 60 * 50, [mine, agy])],
+      rooms: [other(x.room, 'C:/projects/coffee-shop', 12, [mine, agy], code), other(x.other1, 'C:/projects/my-site', 60 * 20, [mine]), other(x.other2, 'D:/work/budget', 60 * 50, [mine, agy])],
       invite: { code: encodeInviteCode({ hubUrl: 'http://192.168.1.42:3847', roomCode: code, token: busy.secret, roomName: x.room }), qrSvg: QR, url: 'http://192.168.1.42:3847' },
       files: FILES,
       snapshots: [
