@@ -1,115 +1,93 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import type { MeshApi } from './api.js';
+import type { Call, Events } from './ipc.js';
 
-function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
-  const listener = (_event: Electron.IpcRendererEvent, payload: T) => cb(payload);
-  ipcRenderer.on(channel, listener);
-  return () => {
-    ipcRenderer.removeListener(channel, listener);
+function call<K extends Call>(name: K): MeshApi[K] {
+  const invoke = async (...args: unknown[]) => {
+    try {
+      return (await ipcRenderer.invoke(name, ...args)) as unknown;
+    } catch (err) {
+      // Electron puts the channel name in front of the message, and the user would see it.
+      const text = err instanceof Error ? err.message : String(err);
+      throw new Error(text.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, ''));
+    }
+  };
+  return invoke as MeshApi[K];
+}
+
+function on<K extends keyof Events>(event: K): (cb: (payload: Events[K]) => void) => () => void {
+  return (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: Events[K]) => cb(payload);
+    ipcRenderer.on(`event:${event}`, listener);
+    return () => {
+      ipcRenderer.removeListener(`event:${event}`, listener);
+    };
   };
 }
 
-contextBridge.exposeInMainWorld('meshdev', {
-  // Window controls
-  minimize: () => ipcRenderer.invoke('window:minimize'),
-  maximize: () => ipcRenderer.invoke('window:maximize'),
-  close: () => ipcRenderer.invoke('window:close'),
-  isMaximized: () => ipcRenderer.invoke('window:is-maximized'),
+const api: MeshApi = {
+  minimize: call('minimize'),
+  maximize: call('maximize'),
+  close: call('close'),
+  isMaximized: call('isMaximized'),
+  onWindowMaximized: on('windowMaximized'),
 
-  // Config & Multi-room persistence
-  getConfig: () => ipcRenderer.invoke('config:get'),
-  saveConfig: (patch: Record<string, unknown>) => ipcRenderer.invoke('config:save', patch),
+  getPrefs: call('getPrefs'),
+  savePrefs: call('savePrefs'),
+  getTools: call('getTools'),
+  pickFolder: call('pickFolder'),
+  installTool: call('installTool'),
+  onToolsChanged: on('toolsChanged'),
+  appVersion: call('appVersion'),
+  checkUpdate: call('checkUpdate'),
 
-  // Embedded Hub (Host)
-  startLocalHub: (opts?: { port?: number; bindAll?: boolean }) => ipcRenderer.invoke('hub:start', opts ?? {}),
-  stopLocalHub: () => ipcRenderer.invoke('hub:stop'),
-  getHubStatus: () => ipcRenderer.invoke('hub:status'),
-  createRoom: (opts: { name?: string; mode?: string; turnBudget?: number }) =>
-    ipcRenderer.invoke('hub:create-room', opts),
+  listRooms: call('listRooms'),
+  createRoom: call('createRoom'),
+  joinRoom: call('joinRoom'),
+  openRoom: call('openRoom'),
+  leaveRoom: call('leaveRoom'),
+  forgetRoom: call('forgetRoom'),
+  onOpenRoom: on('openRoom'),
 
-  // Magic Invite + Offline QR SVG
-  encodeInvite: (payload: { hubUrl: string; roomCode: string; token: string; roomName?: string }) =>
-    ipcRenderer.invoke('invite:encode', payload),
-  decodeInvite: (rawText: string) => ipcRenderer.invoke('invite:decode', rawText),
-  generateQrSvg: (text: string) => ipcRenderer.invoke('invite:qr', text),
+  startAgent: call('startAgent'),
+  stopAgent: call('stopAgent'),
+  interruptAgent: call('interruptAgent'),
+  removeAgent: call('removeAgent'),
+  updateAgent: call('updateAgent'),
+  listAgents: call('listAgents'),
+  signIn: call('signIn'),
+  pendingPermissions: call('pendingPermissions'),
+  answerPermission: call('answerPermission'),
+  onAgentState: on('agentState'),
+  onPermission: on('permission'),
+  onPermissionClosed: on('permissionClosed'),
+  onAgentLog: on('agentLog'),
 
-  // System detection, Health Doctor & Cloudflare Tunnel
-  detectSystem: () => ipcRenderer.invoke('system:detect'),
-  runDoctor: (opts: { hubUrl: string; roomCode?: string; token?: string; projectDir?: string; role?: string | null }) =>
-    ipcRenderer.invoke('doctor:run', opts),
-  startTunnel: (port?: number) => ipcRenderer.invoke('tunnel:start', port),
-  stopTunnel: () => ipcRenderer.invoke('tunnel:stop'),
-  openExternal: (url: string) => ipcRenderer.invoke('system:open-external', url),
-  openFolder: (dir: string) => ipcRenderer.invoke('system:open-folder', dir),
-  saveReportFile: (opts: { defaultName: string; content: string; format: 'md' | 'html' }) =>
-    ipcRenderer.invoke('report:save', opts),
+  getInvite: call('getInvite'),
+  renewInvite: call('renewInvite'),
+  startTunnel: call('startTunnel'),
+  stopTunnel: call('stopTunnel'),
+  onTunnel: on('tunnel'),
 
-  // One-click zero-terminal setup
-  pickProjectFolder: () => ipcRenderer.invoke('dialog:pick-folder'),
-  setupClaudeProject: (opts: {
-    projectDir: string;
-    hubUrl: string;
-    roomCode: string;
-    token: string;
-    agentToken?: string;
-    agentId?: string;
-    owner?: string;
-    installGitHook?: boolean;
-  }) => ipcRenderer.invoke('setup:claude', opts),
-  setupAntigravityPlugin: (opts: {
-    hubUrl: string;
-    roomCode: string;
-    token: string;
-    agentToken?: string;
-    agentId?: string;
-    owner?: string;
-  }) => ipcRenderer.invoke('setup:antigravity', opts),
+  pathOf: (file) => webUtils.getPathForFile(file),
+  attachFile: call('attachFile'),
 
-  // Zero-terminal Git Operations
-  gitStatus: (projectDir: string) => ipcRenderer.invoke('git:status', projectDir),
-  gitCreateBranch: (projectDir: string, owner: string, taskId: string) =>
-    ipcRenderer.invoke('git:branch', { projectDir, owner, taskId }),
-  gitCommitPush: (projectDir: string, message: string) =>
-    ipcRenderer.invoke('git:commit-push', { projectDir, message }),
-  gitFetch: (projectDir: string) => ipcRenderer.invoke('git:fetch', projectDir),
-  gitDiff: (projectDir: string, branch: string) => ipcRenderer.invoke('git:diff', { projectDir, branch }),
-  gitCheckpoint: (projectDir: string, label?: string) => ipcRenderer.invoke('git:checkpoint', { projectDir, label }),
-  gitRollback: (projectDir: string) => ipcRenderer.invoke('git:rollback', projectDir),
-  gitMerge: (projectDir: string, branch: string, dryRun?: boolean) =>
-    ipcRenderer.invoke('git:merge', { projectDir, branch, dryRun }),
+  gitStatus: call('gitStatus'),
+  gitInit: call('gitInit'),
+  gitWorkingDiff: call('gitWorkingDiff'),
+  gitDiff: call('gitDiff'),
+  gitCommitPush: call('gitCommitPush'),
+  gitFetch: call('gitFetch'),
+  gitMerge: call('gitMerge'),
+  gitSnapshots: call('gitSnapshots'),
+  gitRestore: call('gitRestore'),
 
-  // Integrated Agent Runner V2
-  startAgentRunner: (opts: {
-    mode: 'claude' | 'antigravity' | 'antigravity-notify';
-    hubUrl: string;
-    roomCode: string;
-    token: string;
-    agentId: string;
-    projectDir?: string;
-    sessionId?: string;
-    model?: string;
-    effort?: string;
-    autoCheckpoint?: boolean;
-  }) => ipcRenderer.invoke('agent:start', opts),
-  stopAgentRunner: () => ipcRenderer.invoke('agent:stop'),
-  emergencyStopLocal: (reason?: string) => ipcRenderer.invoke('agent:emergency-stop', reason),
-  getAgentRunnerStatus: () => ipcRenderer.invoke('agent:status'),
-  launchClaudeWindow: (opts: {
-    projectDir: string;
-    hubUrl: string;
-    roomCode: string;
-    token: string;
-    agentId: string;
-    owner: string;
-    model?: string;
-    effort?: string;
-  }) => ipcRenderer.invoke('agent:launch-claude', opts),
+  runDoctor: call('runDoctor'),
+  connectEditor: call('connectEditor'),
+  saveReportFile: call('saveReportFile'),
+  openFolder: call('openFolder'),
+  openExternal: call('openExternal'),
+  notify: call('notify'),
+};
 
-  // Notifications
-  notify: (payload: { title: string; body: string }) => ipcRenderer.invoke('system:notify', payload),
-
-  // Event subscriptions
-  onAgentLog: (cb: (entry: unknown) => void) => subscribe('event:agent-log', cb),
-  onAgentStatus: (cb: (status: unknown) => void) => subscribe('event:agent-status', cb),
-  onTunnelEvent: (cb: (ev: unknown) => void) => subscribe('event:tunnel', cb),
-  onWindowMaximized: (cb: (maximized: boolean) => void) => subscribe('event:window-maximized', cb),
-});
+contextBridge.exposeInMainWorld('meshdev', api);

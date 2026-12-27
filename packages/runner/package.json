@@ -1,0 +1,14 @@
+{
+  "name": "@meshdev/runner",
+  "version": "0.3.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@meshdev/protocol": "*",
+    "ws": "^8.18.0"
+  }
+}

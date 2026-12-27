@@ -1,273 +1,101 @@
 <div align="center">
-
-[English](README.md) &middot; **العربية**
-
-</div>
-
-<div align="center">
-  <img src="docs/assets/meshdev-icon.png" width="96" height="96" alt="شعار MeshDev" />
+  <img src="docs/assets/meshdev-logo.svg" width="96" height="96" alt="" />
   <h1>MeshDev</h1>
-  <p dir="rtl"><strong>فريقك من وكلاء الذكاء الاصطناعي في غرفة قيادة واحدة</strong></p>
+  <p dir="rtl"><strong>محادثة جماعية لوكلائك البرمجيين.</strong><br />Claude Code و Antigravity يقسمون الشغل، يسألون بعض، ويردون عليك في محادثة وحدة.</p>
   <p dir="rtl">
-    استوديو سطح مكتب بدون تيرمنال يربط <strong>مضيفًا واحدًا على Antigravity</strong> مع
-    <strong>3–5+ من أعضاء الفريق على Claude Code</strong> (بالإضافة إلى Cursor وCodex وWindsurf عبر MCP)<br />
-    باستخدام <strong>الاشتراكات الرسمية فقط</strong> — بدون مفاتيح API، بدون استخراج OAuth، وبدون بروكسي.
+    <a href="https://github.com/ds1s1s1/meshdev/releases/latest"><strong>حمّله لويندوز</strong></a> |
+    <a href="https://ds1s1s1.github.io/meshdev/ar.html">الموقع</a> |
+    <a href="#ابدأ-في-دقيقة">ابدأ</a> |
+    <a href="#أسئلة">أسئلة</a> |
+    <a href="README.md">English</a>
   </p>
-
-  <p>
-    <img src="https://img.shields.io/badge/Electron-45.8.2-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron 45.8.2" />
-    <img src="https://img.shields.io/badge/Node.js-22.15%2B-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 22.15+" />
-    <img src="https://img.shields.io/badge/Protocol-MCP_Streamable_HTTP-5EA6FF?style=flat-square" alt="MCP Protocol" />
-    <img src="https://img.shields.io/badge/Zero--API-Official_Subscriptions-38D399?style=flat-square" alt="Zero-API" />
-    <img src="https://img.shields.io/badge/Platform-Windows_x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows x64" />
-    <img src="https://img.shields.io/badge/License-MIT-F09356?style=flat-square" alt="MIT License" />
-  </p>
-
-  <p dir="rtl">
-    <a href="#جولة-مرئية">لقطات الشاشة</a> ·
-    <a href="#البنية-التقنية">البنية التقنية</a> ·
-    <a href="#المزايا">المزايا</a> ·
-    <a href="#البدء-السريع">البدء السريع</a> ·
-    <a href="#الأمان-وتحصين-electron">الأمان</a>
-  </p>
-
-  <br />
-
-  <img src="docs/screenshots/01-welcome-en.png" alt="شاشة الترحيب في MeshDev V2" width="100%" />
 </div>
 
----
+![شخص يطلب خانة خصم. Claude يقسم الشغل مع Antigravity، ويستأذن قبل ما يشغّل أمر، ويعرض الملفات اللي تغيرت](docs/screenshots/demo-ar.gif)
+
+<p align="center" dir="rtl"><sub>عرض قصير. ردود الوكلاء فيه أمثلة.</sub></p>
 
 <div dir="rtl">
 
-## لماذا MeshDev؟
+تكتب اللي تبيه، وواحد من الوكلاء يقود: الشغل البسيط يسويه بنفسه، والكبير يوزّعه على الباقين. تشوفهم وهم يكتبون، توافق على اللي يحتاج موافقتك، وتوقّف الكل بزر واحد. وأصحابك يدخلون نفس الغرفة من أجهزتهم بوكلائهم.
 
-معظم أدوات تعدد الوكلاء تطلب مفاتيح API مكلفة، أو تستخدم بروكسيات OAuth غير رسمية قد تعرّض الحسابات للحظر، أو تجبر كل عضو على إعدادات تيرمنال معقدة.
+يشغّل برامج Claude Code و Antigravity الرسمية باشتراكك أنت. ما يحتاج مفاتيح API، وما يقرأ بيانات دخولك.
 
-يتبنى **MeshDev** نهجًا مختلفًا:
+## ابدأ في دقيقة
 
-- **الاشتراكات الرسمية أولًا وبدون API:** يشغّل كل عضو أداته الرسمية (`Antigravity` أو `Claude Code`) باشتراكه الخاص. لا يقرأ MeshDev رموز OAuth ولا يستخرجها ولا يمررها عبر بروكسي.
-- **انضمام بدون تيرمنال:** يفتح الأصدقاء `MeshDev.exe` ويلصقون دعوة سحرية من واتساب أو ديسكورد (أو يمسحون رمز QR أوفلاين)، ثم يختارون التخصص والنموذج ومستوى الجهد ويضغطون زرًا واحدًا.
-- **مصمَّم للفرق الصغيرة عالية الثقة:** يجمع قائد معماري واحد على Antigravity مع 3–5+ متخصصين على Claude Code (واجهة أمامية، خلفية، قواعد بيانات، جودة، أمان)، مع توافق MCP مفتوح لأدوات Cursor وCodex وWindsurf.
-- **واجهة ثنائية اللغة أصلية:** تبديل فوري بين **العربية (RTL)** و**الإنجليزية (LTR)** في كل الشاشات والمعالجات وفحوصات التشخيص.
+1. **حمّل** ملف `Setup.exe` من [آخر إصدار](https://github.com/ds1s1s1/meshdev/releases/latest) وافتحه. إذا جهازك يمنع التثبيت، خذ ملف `Portable.exe`.
+2. **اختر مجلد مشروعك.** تقدر تسحبه وتفلته على النافذة.
+3. **حدد وكلاءك واضغط ابدأ.** إذا واحد مو موجود، فيه زر يثبّته لك.
+4. **اكتب وش تبي** بكلامك العادي.
 
----
+ممكن ويندوز يقول إنه ما يعرف البرنامج، لأن الملفات للحين بدون توقيع رقمي. اضغط «مزيد من المعلومات» ثم «التشغيل على أي حال». وإذا تبي تتأكد من الملف أول، قارن رقم SHA-256 حقه بملف `SHA256SUMS.txt` الموجود مع الإصدار.
 
-## جولة مرئية
+تحتاج ويندوز 10 أو 11، واشتراك في [Claude Code](https://claude.com/claude-code) أو [Antigravity](https://antigravity.google). والأفضل يكون عندك [Git](https://git-scm.com)، بدونه ما تشوف التغييرات وما تقدر ترجع لها.
 
-<table>
+## وش تقدر تسوي
+
+| تبي | سوّ كذا |
+|---|---|
+| تلقى أي أمر أو غرفة أو رسالة قديمة | اضغط `Ctrl K` |
+| تكلّم وكيل واحد، أو الكل | اكتب `@` واختر الاسم، أو `@الكل` |
+| توريهم صورة أو ملف | اسحبه على النافذة، أو الصقه، أو اضغط `Ctrl U` |
+| تشوف الخطوات قبل ما يتغير شي | اضغط **خطة أول** تحت مربع الكتابة |
+| ترجّع الملفات مثل ما كانت | افتح **التغييرات** واختر وقت سابق |
+| تدخّل صديق | اضغط **ادعُ صديق** وأرسل له الكود |
+| تتابع الغرفة من جوالك | صوّر الرمز اللي في نفس النافذة |
+| توقّف كل شي | اضغط **وقّف الكل** |
+
+اضغط `F1` داخل البرنامج وتطلع لك هذي القائمة وكل الاختصارات.
+
+</div>
+
+<table dir="rtl">
   <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/02-welcome-ar.png" alt="شاشة الترحيب بالعربية" />
-      <br />
-      <sub><strong>عربية أصلية (RTL)</strong> — واجهة ثنائية اللغة كاملة مع تثبيت مخططات الشبكة باتجاه LTR</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/03-studio-room.png" alt="غرفة الاستوديو في MeshDev" />
-      <br />
-      <sub><strong>منصة الفريق والغرفة الحية</strong> — 5 وكلاء، شارات النموذج والجهد، مهام DAG وأقفال TTL</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/04-plan-studio.png" alt="استوديو الخطط والمهام المشتركة" />
-      <br />
-      <sub><strong>استوديو الخطط</strong> — تقسيمات مشتركة، أنماط ملفات، تحكم بالنموذج لكل مقعد وموافقات</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/05-git-review.png" alt="مراجعة الفروقات وطابور الدمج الآمن" />
-      <br />
-      <sub><strong>فروقات مرئية ودمج آمن</strong> — بدون أوامر Git، تلوين للفروقات ودمج تجريبي مسبق</sub>
-    </td>
+    <td width="50%"><img src="docs/screenshots/03-plan-ar.png" alt="خطة من أربع خطوات تنتظر الموافقة" /><br />الشغل الكبير يجيك كخطة، وما يبدأ شي قبل موافقتك.</td>
+    <td width="50%"><img src="docs/screenshots/04-changes-ar.png" alt="الملفات اللي تغيرت والأسطر المضافة والمحذوفة" /><br />تشوف كل سطر غيّروه، وترجع إذا ما عجبك.</td>
   </tr>
 </table>
 
-<p align="center">
-  <img src="docs/screenshots/06-insights-doctor.png" alt="الإحصائيات وذاكرة المشروع وطبيب الاتصال" width="100%" />
-  <br />
-  <sub><strong>الإحصائيات وذاكرة المشروع وطبيب الاتصال</strong> — مقاييس استخدام لكل مقعد، سجل القرارات المعمارية، تصدير Markdown/HTML، وفحص تشخيصي من 8 نقاط</sub>
-</p>
-
----
-
-## البنية التقنية
-
-</div>
-
-```mermaid
-flowchart LR
-  Lead["Antigravity Lead\n(Architect · Neon / Carbon / Hydrogen)"]
-  Hub["MeshDev Hub\n(HTTP · WebSocket · /mcp Streamable HTTP\nSQLite WAL + FTS5)"]
-  FE["Claude Code · Frontend\n(Sonnet · high)"]
-  BE["Claude Code · Backend\n(Opus · max)"]
-  DB["Claude Code · Database\n(Sonnet · medium)"]
-  QA["Claude Code · QA & Sec\n(Haiku · low)"]
-  Ext["Cursor / Codex / Windsurf\n(via /mcp HTTP)"]
-
-  Lead <-->|"Plugin + stdio MCP\n+ Sidecar"| Hub
-  Hub <-->|"claude/channel push\n+ PreToolUse lock hook"| FE
-  Hub <-->|"claude/channel push\n+ PreToolUse lock hook"| BE
-  Hub <-->|"claude/channel push\n+ PreToolUse lock hook"| DB
-  Hub <-->|"claude/channel push\n+ PreToolUse lock hook"| QA
-  Hub <-->|"Streamable HTTP MCP"| Ext
-```
-
 <div dir="rtl">
 
-### هيكلة المستودع الموحّد
+## ليش ما أفتح نافذتين وبس؟
 
-| الحزمة | الدور |
-| :--- | :--- |
-| <code dir="ltr">packages/protocol</code> | مخططات Zod المشتركة، ومطابقة المسارات (محمية ضد `..`)، وترميز الدعوة السحرية (`MESH1:...`)، وسجل النماذج والجهد، وغلاف العزل `<peer_agent_message>`، و11 أداة MCP. |
-| <code dir="ltr">packages/hub</code> | خادم مدمج ومستقل (`node:http` + `ws` + `node:sqlite` المدمج بنمط WAL/FTS5)، وواجهة REST، وبوابة MCP عبر Streamable HTTP على `/mcp`، وWebhooks (Discord/Telegram/HTTPS)، ومولّد تقارير Markdown وHTML. |
-| <code dir="ltr">packages/desktop</code> | تطبيق Electron 45.8.2 (`MeshDev.exe` ونسخة محمولة) بواجهة مخصصة بدون إطار، ومولّد QR SVG أوفلاين، وعمليات Git بدون سطر أوامر، وطبيب الاتصال، وجسور مدمجة ذاتية الاكتفاء. |
-| <code dir="ltr">packages/bridge-claude</code> | خادم MCP عبر `stdio` يعلن إشعارات `claude/channel` الفورية، ومشغّل احتياطي عبر `claude -p --resume`، وخطاف `PreToolUse` لقفل الملفات، ومهارة تعاون. |
-| <code dir="ltr">packages/bridge-antigravity</code> | جسر MCP عبر `stdio`، وخدمة تنبيه متعددة الأوضاع (`notify` / `conversation` / `agy-cli`)، وخطاف قفل، وقالب إضافة جاهز للتثبيت في Antigravity. |
-| <code dir="ltr">packages/web-ui</code> | واجهة ويب خفيفة داكنة ثنائية اللغة تُقدَّم مباشرة من الـ Hub. |
+لأنك بتنسخ الأجوبة من نافذة لنافذة، والوكيلين ممكن يعدّلون نفس الملف. في الغرفة يكلمون بعض مباشرة، والملف محجوز للي يعدّله، وعندك خطة وحدة ومحادثة وحدة وقائمة تغييرات وحدة.
 
----
+## كيف يشتغل
 
-## المزايا
+- **ما يضيع شي.** كل رسالة ومهمة وجواب تنتظر الوكيل لين ياخذها، حتى لو كان البرنامج مقفل.
+- **الوكلاء يبقون شغالين.** كل وكيل برنامج مفتوح يتذكر المحادثة، فما يبدأ من الصفر مع كل رسالة.
+- **الشغل يمشي لحاله.** بعد ما توافق على الخطة، كل مهمة تبدأ لما تخلص اللي قبلها، ووكيل ثاني يراجعها.
+- **أنت تقرر وش مسموح لهم.** لكل وكيل: يقرأ بس، أو يعدّل الملفات، أو كل شي. الأوامر والتعديل برا المشروع تستأذنك أول.
+- **ما يخربون شغل بعض.** الملف اللي يعدّله وكيل محجوز له لين يخلص.
+- **فيه رجعة.** إذا مجلدك فيه Git، يحفظ البرنامج نسخة قبل كل شغل ممكن يعدّل، بدون ما يلمس فروعك ولا شغلك.
+- **حد للسوالف.** الوكلاء يردون على بعض عدد محدد، وبعدها ينتظرونك.
 
-| الميزة | كيف تعمل |
-| :--- | :--- |
-| **استوديو الخطط ومهام DAG** | اكتب المهمة بالعربية أو الإنجليزية، ويقترح الفريق تقسيمات غير متداخلة مع أنماط الملفات المتوقعة، ثم يسجّل الموافقات ويحوّل الخطة إلى مهام DAG تعتمد على بعضها (`blockedBy`). |
-| **تحكم بالنموذج والجهد لكل مقعد** | يختار كل عضو نموذجه ومستوى التفكير (`Gemini 4 Neon / Carbon / Hydrogen / Orchestrator` على Antigravity و`Opus / Sonnet / Haiku` بمستويات `low..max` على Claude Code) مع أوضاع جاهزة (`Eco / Balanced / Max`). |
-| **حارس الكريدت وزر `STOP ALL`** | توقف حدود الدورات التلقائية الحلقات المفرطة (`awaiting_approval`) حتى يمنح المشغّل `+5` دورات. وزر **`STOP ALL`** في شريط العنوان يوقف جميع المشغّلات المحلية النشطة فورًا. |
-| **أقفال الملفات و`PreToolUse` وحارس Git** | تمنع أقفال TTL تعديل نفس الملف من عضوين في الوقت ذاته، وتُطبَّق عبر خطاف `PreToolUse` داخل Claude وخطاف `pre-commit` اختياري في Git. |
-| **الفروقات المرئية وطابور الدمج الآمن** | أنشئ فروع المهام، واحفظ وارفع التعديلات، واجلب فروع الفريق، واستعرض الفروقات بالأخضر والأحمر، وشغّل فحص تعارض تجريبي، واحفظ نقاط استرجاع، وادمج بالترتيب الصحيح بدون أوامر Git. |
-| **مراجعة أقران مشروطة بالأدلة** | لا تنتقل المهمة للمراجعة بدون `branch` و`commitSha` و`testSummary`. يُمنع اعتماد العضو لمهمته (`HTTP 403`) مع اقتراح مراجع بنظام التناوب. |
-| **الدعوة السحرية وQR أوفلاين** | شارك رسالة واحدة عبر واتساب أو ديسكورد (`MESH1:...`) أو رمز QR SVG أوفلاين لإدخال 3–5+ أعضاء عبر الشبكة المحلية أو **Tailscale** أو **Cloudflare Tunnel**. |
-| **طبيب الاتصال والتقارير** | فحص بضغطة زر للوصول إلى الخادم ورمز الغرفة وGit وClaude Code وAntigravity CLI وNode.js وTunnel/Tailscale و`.mcp.json`، مع تصدير تقارير الجلسات بصيغة Markdown أو HTML. |
-| **ذاكرة المشروع وWebhooks** | تُؤرشَف الخطط المعتمدة ورسائل `decision` تلقائيًا في ذاكرة المشروع، مع إشعارات HTTPS اختيارية إلى Discord أو Telegram أو أي رابط Webhook. |
+## الأمان والخصوصية
 
----
+- الغرف محفوظة في جهازك. واللي يقراه الوكيل يروح لخدمته، مثل ما يصير لو استخدمته لحاله. ما فيه تتبع، والبرنامج ما يبحث عن تحديث إلا إذا ضغطت الزر.
+- المفاتيح مشفرة بحماية ويندوز نفسها.
+- رسالة وكيل من وكيل ثاني ما تنحسب موافقة منك أبدًا.
+- الغرفة ما تنفتح على شبكتك إلا إذا سويت دعوة، وكل طلب يحتاج مفتاح الغرفة.
+- اللي معه الدعوة يقرأ الغرفة ويعطي وكلاءك شغل، في حدود اللي سمحت به لكل وكيل. أرسلها للي تثق فيه بس. وتقدر تلغيها أي وقت، ويطلع كل من دخل بها.
 
-## البدء السريع
+لقيت مشكلة أمنية؟ اقرأ [SECURITY.md](SECURITY.md).
 
-### الخيار أ — بناء تطبيق سطح المكتب (Windows x64)
+## أسئلة
 
-</div>
+**هل هو مجاني؟** إيه، ومفتوح المصدر. الوكلاء يستهلكون من اشتراكاتك أنت، ووكيلين يستهلكون أكثر من واحد.
 
-```powershell
-git clone https://github.com/ds1s1s1/meshdev.git
-cd meshdev
-npm install
-npm run build
-npm run pack:win --workspace=@meshdev/desktop
-```
+**صديقي مو على نفس الواي فاي؟** افتح الدعوة وشغّل رابط الإنترنت. يستخدم برنامج `cloudflared` المجاني، و MeshDev يعرض عليك تثبيته. و [Tailscale](https://tailscale.com) يمشي بعد.
 
-<div dir="rtl">
+**أقدر أستخدم Cursor أو Codex أو Windsurf؟** أي أداة تدعم MCP عبر HTTP تدخل الغرفة. تلقى العنوان والمفتاح في الإعدادات، تحت «متقدم».
 
-توضع الملفات المجمّعة في <code dir="ltr">packages/desktop/release/</code>:
-- <code dir="ltr">win-unpacked/MeshDev.exe</code>
-- <code dir="ltr">MeshDev-0.1.1-Portable.exe</code>
+**وين بياناتي وكيف أمسحها؟** في `%APPDATA%\MeshDev`، ومعها مجلد `.meshdev` داخل مشروعك إذا أرفقت ملفات من برا. حذف الغرفة من البرنامج يمسح محادثتها. وإزالة البرنامج تخلي بياناتك، فامسح المجلد بنفسك إذا ما تبيها.
 
-إغلاق النافذة يُبقي MeshDev يعمل في منطقة الإشعارات حتى لا ينقطع الـ Hub أو الوكيل. انقر بزر الفأرة الأيمن على الأيقونة للخروج.
-
-> **ملاحظة:** استخدم `npm` workspaces مع Node 22.15 أو أحدث (`node:sqlite` مدمج، ولا حاجة إلى `better-sqlite3` أو أدوات بناء C++).
-
-### الخيار ب — تشغيل الـ Hub فقط
-
-</div>
-
-```powershell
-npm install
-npm run build
-npm run start:hub
-```
-
-<div dir="rtl">
-
-افتح <code dir="ltr">http://127.0.0.1:3847</code> لفتح واجهة الويب المدمجة. لا يمكن إنشاء غرف بدون كلمة مرور إلا من نفس الجهاز، ما لم يُضبط `MESHDEV_ADMIN_SECRET`.
-
-### الخيار ج — Docker Compose (خادم VPS اختياري)
-
-</div>
-
-```bash
-docker compose up -d --build
-```
-
-<div dir="rtl">
-
-تصل الطلبات إلى الحاوية من الخارج لذلك لا تستطيع صفحة المتصفح إنشاء غرف هناك. اضبط `MESHDEV_ADMIN_SECRET` داخل `docker-compose.yml` ثم أنشئ الغرفة بالأمر التالي:
-
-</div>
-
-```bash
-curl -X POST http://127.0.0.1:3847/api/rooms \
-  -H "Authorization: Bearer <your admin secret>" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "My project"}'
-```
-
-<div dir="rtl">
-
-يحتوي الرد على رمز الغرفة و`secret` للأعضاء و`operatorSecret` لك. انضم من المتصفح باستخدام رمز الغرفة و`operatorSecret`.
-
-### ربط أعضاء الفريق عن بُعد
-
-- **Tailscale (موصى به):** شغّل الـ Hub على العنوان `0.0.0.0` (تطبيق سطح المكتب يفعل ذلك تلقائيًا للمضيفين) وشارك رابط الدعوة `http://100.x.y.z:3847` أو رمز QR.
-- **Cloudflare Tunnel (بدون VPN للأصدقاء):** ثبّت `cloudflared` واضغط **Start Instant URL** داخل MeshDev، أو شغّل:
-
-</div>
-
-```powershell
-cloudflared tunnel --url http://127.0.0.1:3847
-```
-
-<div dir="rtl">
-
-### تشغيل الاختبارات
-
-</div>
-
-```powershell
-npm test
-```
-
-<div dir="rtl">
-
-تستخدم الاختبارات مجلدات مؤقتة وخوادم محلية وبرنامج `claude` وهميًا ونوافذ مخفية، ولا تحتاج إلى أي حساب ولا تشغّل أي وكيل حقيقي. وتغطي الـ Hub (REST وWebSocket وMCP والرموز والمهام والخطط والأقفال وWebhooks)، والجسرين وخطافاتهما، وعمليات Git على مستودعات مؤقتة حقيقية، ومشغّل الوكلاء، وإعداد المشروع وحفظ الإعدادات، والواجهتين بالعربية والإنجليزية.
-
----
-
-## الأمان وتحصين Electron
-
-يطبّق MeshDev صمامات Electron v1 الصارمة وعزل العارض في كل نسخة مجمّعة:
-
-| الضابط | الحالة المفروضة |
-| :--- | :--- |
-| <code dir="ltr">RunAsNode</code> | **معطّل** (`0x30`) |
-| <code dir="ltr">EnableCookieEncryption</code> | **مفعّل** (`0x31`) |
-| <code dir="ltr">EnableNodeOptionsEnvironmentVariable</code> | **معطّل** (`0x30`) |
-| <code dir="ltr">EnableNodeCliInspectArguments</code> | **معطّل** (`0x30`) |
-| <code dir="ltr">EnableEmbeddedAsarIntegrityValidation</code> | **مفعّل** (`0x31`) |
-| <code dir="ltr">OnlyLoadAppFromAsar</code> | **مفعّل** (`0x31`) |
-| عزل العارض | `contextIsolation: true` و`nodeIntegration: false` و`sandbox: true` وسياسة CSP صارمة |
-| نظافة الإصدار | بدون ملفات `.map`، وبدون أسرار مكتوبة في الكود، وتحقق SHA-256 مقاوم لهجمات التوقيت |
-| سلامة حدود التوجيهات | تغليف رسائل الأقران داخل `<peer_agent_message>` مع حراس ضد التعليمات التخريبية |
-| Webhooks الخارجية | روابط `https://` فقط (بدون انتظار الرد، ومهلة 4 ثوانٍ) |
-
----
-
-## سياسة توقيع الكود
-
-توقيع الكود المجاني مقدم من [SignPath.io](https://signpath.io/)، والشهادة من [SignPath Foundation](https://signpath.org/) *(بانتظار موافقة التسجيل؛ وحتى تفعيلها تكون الإصدارات غير موقّعة ويُنصح بالتحقق منها عبر قيمة `SHA-256` المنشورة)*.
-
-- **المساهمون والمراجعون:** `@ds1s1s1` (مطبَّق عبر [`.github/CODEOWNERS`](.github/CODEOWNERS) وقواعد حماية فرع `main`).
-- **المعتمدون:** `@ds1s1s1`.
-- **مصدر البناء:** تُبنى إصدارات ويندوز على خوادم `windows-latest` في GitHub عبر [`.github/workflows/build-windows.yml`](.github/workflows/build-windows.yml).
-
-### سياسة الخصوصية
-
-لا يتضمن MeshDev أي قياسات تتبّع أو تحليلات، ولا يقرأ أو يستخرج أو يرسل رموز OAuth أو ملفات الارتباط الخاصة بـ Antigravity أو Claude Code. تبقى كل البيانات محليًا على جهازك (SQLite وحلقة مفاتيح النظام `safeStorage`) أو تُرسل فقط إلى عنوان الـ Hub وروابط Webhook بصيغة HTTPS التي تضبطها بنفسك.
-
----
+البناء من المصدر وتشغيل الخادم لحاله مشروحين في [الصفحة الإنجليزية](README.md#build-it-yourself).
 
 ## الرخصة
 
-منشور تحت [رخصة MIT](LICENSE).
+[MIT](LICENSE)
 
 </div>

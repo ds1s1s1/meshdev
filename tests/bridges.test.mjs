@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -51,6 +52,7 @@ async function silentServer() {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   return {
     url: `http://127.0.0.1:${server.address().port}`,
+    count: () => sockets.length,
     close: () => {
       sockets.forEach((s) => s.destroy());
       server.close();
@@ -119,6 +121,44 @@ for (const bridge of bridges) {
     child.stdin.end();
     await waitFor(() => child.exitCode !== null, `bridge ${pid} to exit`, 5000);
     await client.close();
+  });
+}
+
+for (const bridge of bridges) {
+  test(`${bridge}: joining while the bridge is still joining by itself uses the seat it got`, async (ctx) => {
+    const keys = [];
+    const hub = http.createServer((req, res) => {
+      if (!req.url.endsWith('/agents/join')) return res.end('{}');
+      keys.push(req.headers.authorization);
+      setTimeout(() => res.end('{"agent":{"agentId":"me"},"agentToken":"seat"}'), 300);
+    });
+    await new Promise((resolve) => hub.listen(0, '127.0.0.1', resolve));
+    const env = { ...envFor({ code: 'MSH-AAA-111' }, 'invite', 'me', `http://127.0.0.1:${hub.address().port}`), MESHDEV_AGENT_TOKEN: '' };
+    const client = new Client({ name: 'test', version: '1' });
+    ctx.after(async () => {
+      await client.close();
+      hub.close();
+      hub.closeAllConnections();
+    });
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [dist(bridge, 'index')], env, stderr: 'ignore' }));
+    await client.callTool({ name: 'mesh_join', arguments: { role: 'backend' } });
+    assert.deepEqual(keys, ['Bearer invite', 'Bearer seat']);
+  });
+
+  test(`${bridge}: closing the agent ends the bridge also while the hub has not answered`, async (ctx) => {
+    const silent = await silentServer();
+    const child = spawn(process.execPath, [dist(bridge, 'index')], {
+      env: envFor({ code: 'MSH-AAA-111' }, 'invite', 'me', silent.url),
+      stdio: ['pipe', 'ignore', 'ignore'],
+      windowsHide: true,
+    });
+    ctx.after(() => {
+      child.kill();
+      silent.close();
+    });
+    await waitFor(() => silent.count() > 0, 'the bridge to ask the hub', 15_000);
+    child.stdin.end();
+    await waitFor(() => child.exitCode !== null, 'the bridge to exit', 10_000);
   });
 }
 

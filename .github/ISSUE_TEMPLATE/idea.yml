@@ -1,0 +1,10 @@
+name: An idea | فكرة
+description: Something that would make MeshDev better. Arabic and English are both fine.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to do, and what is in the way? | وش تبي تسوي ووش اللي يمنعك؟
+    validations:
+      required: true

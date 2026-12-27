@@ -7,6 +7,8 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   AgentRoleSchema,
+  AgentStreamInputSchema,
+  InboxDoneInputSchema,
   HumanGatesSchema,
   MeshGitSyncInputSchema,
   MeshJoinInputSchema,
@@ -321,6 +323,8 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
     for (const client of wsClients) {
       if (client.ws.readyState !== WebSocket.OPEN) continue;
       if (client.roomCode !== event.roomCode) continue;
+      // Live typing is for people watching. Runners would only throw it away.
+      if (event.type === 'agent.stream' && client.role === 'agent') continue;
       if (client.ws.bufferedAmount > 4 * 1024 * 1024) {
         client.ws.terminate();
         wsClients.delete(client);
@@ -338,6 +342,16 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
     }
   };
   engine.on('event', onEngineEvent);
+
+  /** Tokens are only checked when a connection opens, so connections that lost their right to be here are closed. */
+  const dropClients = (code: string, invitedOnly: boolean): void => {
+    for (const [ticket, entry] of wsTickets) if (entry.roomCode === code) wsTickets.delete(ticket);
+    for (const client of wsClients) {
+      if (client.roomCode === code && (!invitedOnly || client.role === 'join')) client.ws.close(4001, 'Removed');
+    }
+  };
+  engine.on('invite-renewed', (code: string) => dropClients(code, true));
+  engine.on('room-deleted', (code: string) => dropClients(code, false));
 
   const server = http.createServer(async (req, res) => {
     const reqOrigin = req.headers.origin;
@@ -364,7 +378,7 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
       }
 
       if (pathname === '/health' && req.method === 'GET') {
-        sendJson(res, 200, { ok: true, service: 'meshdev-hub', version: '0.1.1' });
+        sendJson(res, 200, { ok: true, service: 'meshdev-hub', version: '0.3.0' });
         return;
       }
 
@@ -486,6 +500,26 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
           return;
         }
 
+        const agentTurnMatch = /^\/agents\/([^/]+)\/(inbox\/claim|inbox\/done|stream|briefing)$/.exec(subPath);
+        if (agentTurnMatch && req.method === (agentTurnMatch[2] === 'briefing' ? 'GET' : 'POST')) {
+          const [, agentId, action] = agentTurnMatch;
+          requireBoundAgentOrOperator(auth, agentId);
+          if (action === 'briefing') {
+            sendJson(res, 200, { briefing: engine.getBriefing(roomCode, agentId) });
+          } else if (action === 'inbox/claim') {
+            const body = z
+              .object({ recover: z.boolean().optional(), fresh: z.boolean().optional() })
+              .parse(await readJsonBody(req));
+            sendJson(res, 200, engine.claimInbox(roomCode, agentId, body));
+          } else if (action === 'inbox/done') {
+            sendJson(res, 200, engine.finishInbox(roomCode, agentId, InboxDoneInputSchema.parse(await readJsonBody(req))));
+          } else {
+            engine.streamTurn(roomCode, agentId, AgentStreamInputSchema.parse(await readJsonBody(req)));
+            sendJson(res, 200, { ok: true });
+          }
+          return;
+        }
+
         const agentReassignMatch = /^\/agents\/([^/]+)\/reassign$/.exec(subPath);
         if (agentReassignMatch && req.method === 'POST') {
           requireOperator(auth, 'reassigning agent work');
@@ -497,8 +531,9 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
 
         const agentDelMatch = /^\/agents\/([^/]+)$/.exec(subPath);
         if (agentDelMatch && req.method === 'DELETE') {
-          requireOperator(auth, 'removing an agent');
           const agentId = agentDelMatch[1];
+          // An agent may give up its own seat.
+          requireBoundAgentOrOperator(auth, agentId);
           sendJson(res, 200, { removed: engine.kickAgent(roomCode, agentId) });
           return;
         }
@@ -513,12 +548,27 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
         if (subPath === '/messages' && req.method === 'POST') {
           const body = MeshSendInputSchema.parse(await readJsonBody(req));
           if (body.msgType === 'human_directive') {
-            requireOperator(auth, 'sending human_directive messages');
+            // A guest may speak as a person, but never under the owner's name, and an agent never can.
+            const guestName = auth.role === 'join' ? /^human:(.{1,58})$/.exec(body.senderId)?.[1] : undefined;
+            if (guestName) {
+              body.senderOwner = 'guest';
+              body.senderName = body.senderName ?? guestName;
+            } else {
+              requireOperator(auth, 'sending human_directive messages');
+              if (body.senderOwner === 'guest') body.senderOwner = 'human';
+            }
           } else {
             requireBoundAgentOrOperator(auth, body.senderId, 'senderId');
           }
           const sent = engine.sendMessage(roomCode, body);
           sendJson(res, 201, { ...sent, room: sanitizeRoomForClient(sent.room) });
+          return;
+        }
+
+        if (subPath === '/messages' && req.method === 'GET') {
+          const before = Number(reqUrl.searchParams.get('before')) || undefined;
+          const limit = Number(reqUrl.searchParams.get('limit')) || undefined;
+          sendJson(res, 200, { messages: engine.listMessages(roomCode, limit, before) });
           return;
         }
 
@@ -529,6 +579,19 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
         }
 
         // --- Plans & Missions ---
+        if (subPath === '/plans/propose' && req.method === 'POST') {
+          const body = z
+            .object({
+              title: z.string().min(1).max(160),
+              slices: z.array(PlanSliceSchema).min(1).max(40),
+              authorId: z.string().min(1).max(64),
+            })
+            .parse(await readJsonBody(req));
+          requireBoundAgentOrOperator(auth, body.authorId, 'authorId');
+          sendJson(res, 201, { plan: engine.proposeNewPlan(roomCode, body) });
+          return;
+        }
+
         if (subPath === '/plans' && req.method === 'GET') {
           sendJson(res, 200, { plans: engine.listPlans(roomCode) });
           return;
@@ -865,11 +928,13 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
           requireOperator(auth, 'changing room settings');
           const body = z
             .object({
+              name: z.string().trim().min(1).max(120).optional(),
               ecoMode: z.boolean().optional(),
               humanGates: HumanGatesSchema.partial().optional(),
               webhookUrl: z.string().max(500).nullable().optional(),
               webhookType: WebhookTypeSchema.optional(),
               telegramChatId: z.string().max(64).nullable().optional(),
+              turnBudget: z.number().int().min(1).max(500).optional(),
             })
             .parse(await readJsonBody(req));
           const patch = {
@@ -909,7 +974,9 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
         sendJson(res, 400, { error: 'Validation failed', details: err.issues });
         return;
       }
-      sendJson(res, 500, { error: err instanceof Error ? err.message : 'Internal server error' });
+      // The details may hold paths or SQL, which a guest has no use for.
+      console.error('[meshdev-hub]', err);
+      sendJson(res, 500, { error: 'Internal server error' });
     }
   });
 
@@ -953,7 +1020,8 @@ export async function startHubServer(opts: StartHubOptions = {}): Promise<HubHan
       return;
     }
     const ip = req.socket.remoteAddress || 'unknown';
-    if (!checkRateLimit(`ws:${ip}`, 60)) {
+    // Everyone behind the internet link has the same address, and must not use up the host's own share.
+    if (!checkRateLimit(`ws:${isProxiedRequest(req) ? 'proxied' : ip}`, 60)) {
       socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
       socket.destroy();
       return;

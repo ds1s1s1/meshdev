@@ -1,7 +1,7 @@
 {
   "name": "meshdev",
-  "version": "0.1.1",
-  "description": "Zero-terminal desktop studio connecting 1 Antigravity lead with 3-5+ Claude Code teammates via official subscriptions — no API keys, shared Plan Studio, file locks, visual Git diff & safe merge.",
+  "version": "0.3.0",
+  "description": "A group chat for coding agents: Claude Code and Antigravity in one room, under your own subscriptions.",
   "license": "MIT",
   "homepage": "https://github.com/ds1s1s1/meshdev",
   "repository": {
@@ -26,12 +26,12 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build --workspace=@meshdev/protocol && npm run build --workspace=@meshdev/hub && npm run build --workspace=@meshdev/bridge-claude && npm run build --workspace=@meshdev/bridge-antigravity",
+    "build": "npm run build --workspace=@meshdev/protocol && npm run build --workspace=@meshdev/runner && npm run build --workspace=@meshdev/hub && npm run build --workspace=@meshdev/bridge-claude && npm run build --workspace=@meshdev/bridge-antigravity",
     "start:hub": "node packages/hub/dist/index.js",
     "dev:desktop": "npm run build && npm run start --workspace=@meshdev/desktop",
     "build:exe": "npm run build && npm run pack:win --workspace=@meshdev/desktop",
     "pretest": "npm run build && npm run bundle --workspace=@meshdev/desktop",
-    "test": "node --import tsx --test \"tests/*.test.mjs\""
+    "test": "node --import tsx --test \"tests/*.test.mjs\" \"packages/desktop/renderer/test/*.test.mjs\""
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

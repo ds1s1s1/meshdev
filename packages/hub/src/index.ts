@@ -31,7 +31,7 @@ async function main() {
     [
       '==========================================',
       '  MeshDev Hub is running',
-      `  War Room UI : ${hub.url}`,
+      `  Phone page  : ${hub.url}`,
       `  Bind        : ${hub.host}:${hub.port}`,
       `  MCP Endpoint: ${hub.url}/mcp`,
       `  Database    : ${dbPath}`,

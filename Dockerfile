@@ -3,6 +3,7 @@ WORKDIR /app
 COPY package.json package-lock.json* tsconfig.base.json ./
 COPY packages/protocol/package.json packages/protocol/tsconfig.json ./packages/protocol/
 COPY packages/hub/package.json packages/hub/tsconfig.json ./packages/hub/
+COPY packages/runner/package.json packages/runner/tsconfig.json ./packages/runner/
 COPY packages/bridge-claude/package.json packages/bridge-claude/tsconfig.json ./packages/bridge-claude/
 COPY packages/bridge-antigravity/package.json packages/bridge-antigravity/tsconfig.json ./packages/bridge-antigravity/
 COPY packages/desktop/package.json ./packages/desktop/

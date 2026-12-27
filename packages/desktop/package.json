@@ -1,24 +1,23 @@
 {
   "name": "@meshdev/desktop",
   "productName": "MeshDev",
-  "version": "0.1.1",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "author": "MeshDev Contributors",
   "license": "MIT",
-  "description": "Zero-terminal desktop studio connecting 1 Antigravity lead with 3-5+ Claude Code teammates via official subscriptions — no API keys, shared Plan Studio, file locks, and visual Git diff review.",
+  "description": "Desktop app where Claude Code and Antigravity agents work together in one room, under your own subscriptions.",
   "main": "dist/main.cjs",
   "scripts": {
-    "icon": "node scripts/make-icon.mjs",
+    "icon": "electron scripts/make-icon.cjs",
     "bundle": "node scripts/bundle.mjs",
     "start": "npm run bundle && electron .",
     "pack:win": "npm run icon && npm run bundle && electron-builder --win --x64"
   },
-  "dependencies": {
-    "@meshdev/hub": "*",
-    "@meshdev/protocol": "*"
-  },
   "devDependencies": {
+    "@meshdev/hub": "*",
+    "@meshdev/protocol": "*",
+    "@meshdev/runner": "*",
     "electron": "45.8.2",
     "electron-builder": "^26.0.12",
     "esbuild": "^0.25.0"
@@ -32,11 +31,14 @@
       "buildResources": "build"
     },
     "asar": true,
+    "electronLanguages": ["en-US", "ar"],
     "npmRebuild": false,
     "nodeGypRebuild": false,
     "files": [
       "dist/**",
       "renderer/**",
+      "!renderer/test/**",
+      "!node_modules/**",
       "package.json",
       "!**/*.map",
       "!**/*.d.ts",
@@ -51,7 +53,7 @@
       {
         "from": "../web-ui",
         "to": "web-ui",
-        "filter": ["*.html", "*.css", "*.js"]
+        "filter": ["*.html", "*.css", "*.js", "*.svg"]
       },
       {
         "from": "build/icon.png",
@@ -62,7 +64,7 @@
       "icon": "build/icon.ico",
       "target": [
         {
-          "target": "dir",
+          "target": "nsis",
           "arch": [
             "x64"
           ]
@@ -75,6 +77,11 @@
         }
       ],
       "signAndEditExecutable": true
+    },
+    "nsis": {
+      "artifactName": "MeshDev-${version}-Setup.exe",
+      "oneClick": true,
+      "perMachine": false
     },
     "portable": {
       "artifactName": "MeshDev-${version}-Portable.exe"

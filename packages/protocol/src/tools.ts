@@ -44,7 +44,7 @@ export const MESH_TOOLS: McpToolDef[] = [
   {
     name: 'mesh_send',
     description:
-      'Send a structured message. Only actionable types (proposal, question, handoff, review, blocker, human_directive) wake peers and count against turn budget; decision auto-logs to project memory.',
+      'Send a message to a teammate or the room. "handoff" gives work, "question" asks: both are delivered to targetAgent, and the answer comes back to you as a new turn. "status" only informs. "decision" is also saved to the project memory.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -55,8 +55,9 @@ export const MESH_TOOLS: McpToolDef[] = [
           type: 'string',
           enum: ['proposal', 'decision', 'question', 'handoff', 'review', 'blocker', 'status', 'human_directive'],
         },
-        targetAgent: { type: 'string', description: 'Optional peer agentId; omit to broadcast' },
+        targetAgent: { type: 'string', description: 'Teammate id, or "all". Omit to reach the lead' },
         taskId: { type: 'string' },
+        replyTo: { type: 'integer', description: 'Id of the message this answers' },
         body: { type: 'string' },
         artifactIds: { type: 'array', items: { type: 'string' }, default: [] },
         model: { type: 'string' },
@@ -80,12 +81,13 @@ export const MESH_TOOLS: McpToolDef[] = [
   },
   {
     name: 'mesh_tasks',
-    description: 'List, create (with optional DAG blockedBy, expectedFiles, assignedModel/Effort), or claim tasks on the shared board.',
+    description: 'List, create or claim tasks. A created task with an assignee starts at that teammate right away, or as soon as the tasks in blockedBy are done.',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'create', 'claim'] },
         agentId: { type: 'string' },
+        assignee: { type: 'string', description: 'Teammate id that does the task' },
         taskId: { type: 'string' },
         title: { type: 'string' },
         description: { type: 'string' },
@@ -100,7 +102,7 @@ export const MESH_TOOLS: McpToolDef[] = [
   {
     name: 'mesh_submit',
     description:
-      'Submit a task for round-robin peer review with mandatory proof: pushed git branch, commitSha, and testSummary.',
+      'Submit your finished task for review by a teammate. testSummary says what you ran or checked and the result. branch and commitSha only when the work is on its own git branch.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -111,7 +113,7 @@ export const MESH_TOOLS: McpToolDef[] = [
         testSummary: { type: 'string' },
         artifactIds: { type: 'array', items: { type: 'string' }, default: [] },
       },
-      required: ['agentId', 'taskId', 'branch', 'commitSha', 'testSummary'],
+      required: ['agentId', 'taskId', 'testSummary'],
     },
   },
   {
@@ -183,13 +185,14 @@ export const MESH_TOOLS: McpToolDef[] = [
   {
     name: 'mesh_plan',
     description:
-      'List missions/plans, propose structured work slices (with assignee, expectedFiles, blockedBy, model, effort), or sign off on a proposed squad plan.',
+      'List plans, propose one (title and slices with assignee, expectedFiles, blockedBy by slice id), or sign off. The user approves a plan before it starts. Give planId only to replace an existing proposal.',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'propose', 'signoff'] },
         agentId: { type: 'string' },
         planId: { type: 'string' },
+        title: { type: 'string' },
         slices: {
           type: 'array',
           items: {

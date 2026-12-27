@@ -18,7 +18,7 @@ concurrency:
 jobs:
   windows-build:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -83,3 +83,25 @@ jobs:
       #     github-artifact-id: ${{ steps.upload-unsigned-artifact.outputs.artifact-id }}
       #     wait-for-completion: true
       #     output-artifact-directory: packages/desktop/release/signed
+
+  # A tag makes a draft. Nobody sees it until the owner reads it and publishes it.
+  draft-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: meshdev-windows-x64-unsigned
+          path: files
+      - name: Make a draft release with the files and their checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="## $version" 'index($0, v) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          test -s notes.md
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "MeshDev $version" --notes-file notes.md files/*

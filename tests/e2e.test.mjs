@@ -69,13 +69,13 @@ after(async () => {
   if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test('1. Hub boots, /health and War Room UI static assets return 200', async () => {
+test('1. Hub boots, /health and the phone page files return 200', async () => {
   const health = await fetch(`${hub.url}/health`);
   assert.equal(health.status, 200);
   const hJson = await health.json();
   assert.equal(hJson.ok, true);
 
-  for (const asset of ['/', '/styles.css', '/app.js']) {
+  for (const asset of ['/', '/styles.css', '/app.js', '/emblem.svg']) {
     const r = await fetch(`${hub.url}${asset}`);
     assert.equal(r.status, 200, `Expected 200 for ${asset}`);
   }

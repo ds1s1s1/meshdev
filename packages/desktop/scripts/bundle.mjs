@@ -6,7 +6,6 @@ import esbuild from 'esbuild';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const desktopRoot = path.resolve(__dirname, '..');
 const packagesRoot = path.resolve(desktopRoot, '..');
-const repoRoot = path.resolve(packagesRoot, '..');
 
 const distDir = path.join(desktopRoot, 'dist');
 const bridgesDir = path.join(desktopRoot, 'resources', 'bridges');
@@ -27,6 +26,8 @@ await esbuild.build({
   sourcemap: false,
   minify: false,
   external: ['electron', 'node:sqlite', 'bufferutil', 'utf-8-validate'],
+  // The hub uses import.meta only to find its web page, and the app passes that folder itself.
+  logOverride: { 'empty-import-meta': 'silent' },
 });
 
 // 2. Electron Preload Script (CJS, sandbox-safe, zero sourcemaps)
@@ -61,18 +62,6 @@ await esbuild.build({
 });
 
 await esbuild.build({
-  entryPoints: [path.join(packagesRoot, 'bridge-claude/src/hook-lock-check.ts')],
-  outfile: path.join(bridgesDir, 'claude-lock-hook.mjs'),
-  bundle: true,
-  platform: 'node',
-  format: 'esm',
-  target: 'node20',
-  sourcemap: false,
-  minify: false,
-  banner: esmBanner,
-});
-
-await esbuild.build({
   entryPoints: [path.join(packagesRoot, 'bridge-antigravity/src/index.ts')],
   outfile: path.join(bridgesDir, 'antigravity-bridge.mjs'),
   bundle: true,
@@ -85,11 +74,7 @@ await esbuild.build({
   external: ['bufferutil', 'utf-8-validate'],
 });
 
-// Copy standalone helpers and templates
-fs.copyFileSync(
-  path.join(repoRoot, 'scripts/git-pre-commit-guard.mjs'),
-  path.join(bridgesDir, 'git-pre-commit-guard.mjs')
-);
+// Skill and plugin files that connectEditor copies
 fs.copyFileSync(
   path.join(packagesRoot, 'bridge-claude/skills/meshdev-collab/SKILL.md'),
   path.join(bridgesDir, 'claude-skill.md')
@@ -100,4 +85,4 @@ fs.cpSync(
   { recursive: true }
 );
 
-console.log('Bundled MeshDev Desktop main, preload, and standalone bridges (zero sourcemaps).');
+console.log('Bundled the main process, the preload script and the editor bridges.');

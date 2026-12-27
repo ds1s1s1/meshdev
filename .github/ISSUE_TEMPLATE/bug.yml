@@ -1,0 +1,23 @@
+name: Something is wrong | فيه مشكلة
+description: Tell us what happened. Arabic and English are both fine.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? | وش صار؟
+      description: What did you do, what did you expect, and what did you see? A picture helps.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: MeshDev version | إصدار البرنامج
+      description: "Settings, About | الإعدادات، عن البرنامج"
+    validations:
+      required: true
+  - type: textarea
+    id: check
+    attributes:
+      label: Connection check | فحص الاتصال
+      description: "In Settings, press Run the check and write what it says. Never paste an invite code. | في الإعدادات اضغط «افحص» واكتب وش طلع لك. لا تلصق كود الدعوة."

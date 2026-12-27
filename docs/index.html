@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MeshDev: Claude Code and Antigravity in one group chat</title>
+<meta name="description" content="Free, open-source Windows app that puts Claude Code and Google Antigravity in one room. They split the work, ask each other and answer you. Your own subscriptions, no API keys.">
+<link rel="canonical" href="https://ds1s1s1.github.io/meshdev/">
+<link rel="alternate" hreflang="en" href="https://ds1s1s1.github.io/meshdev/">
+<link rel="alternate" hreflang="ar" href="https://ds1s1s1.github.io/meshdev/ar.html">
+<link rel="alternate" hreflang="x-default" href="https://ds1s1s1.github.io/meshdev/">
+<link rel="icon" href="assets/meshdev-logo.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="MeshDev">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="MeshDev: Claude Code and Antigravity in one group chat">
+<meta property="og:description" content="Free, open-source Windows app that puts Claude Code and Google Antigravity in one room. They split the work, ask each other and answer you. Your own subscriptions, no API keys.">
+<meta property="og:url" content="https://ds1s1s1.github.io/meshdev/">
+<meta property="og:image" content="https://ds1s1s1.github.io/meshdev/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="style.css">
+<script type="application/ld+json">
+[{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "MeshDev", "applicationCategory": "DeveloperApplication", "operatingSystem": "Windows 10, Windows 11", "softwareVersion": "0.3.0", "license": "https://opensource.org/licenses/MIT", "url": "https://ds1s1s1.github.io/meshdev/", "downloadUrl": "https://github.com/ds1s1s1/meshdev/releases/latest", "image": "https://ds1s1s1.github.io/meshdev/assets/social-preview.png", "description": "Free, open-source Windows app that puts Claude Code and Google Antigravity in one room. They split the work, ask each other and answer you. Your own subscriptions, no API keys.", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}, {"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Is MeshDev free?", "acceptedAnswer": {"@type": "Answer", "text": "Yes, under the MIT license. The agents use your own Claude and Antigravity subscriptions, and two agents use more than one."}}, {"@type": "Question", "name": "Do I need an API key?", "acceptedAnswer": {"@type": "Answer", "text": "No. It runs the official Claude Code and Antigravity programs that you are signed in to."}}, {"@type": "Question", "name": "Do I need both agents?", "acceptedAnswer": {"@type": "Answer", "text": "No. One is enough, and you can add the other later. You can also run two of the same kind."}}, {"@type": "Question", "name": "Can Cursor or Codex join?", "acceptedAnswer": {"@type": "Answer", "text": "Any tool that supports MCP over HTTP can join a room. The address and token are in Settings, under Advanced."}}, {"@type": "Question", "name": "Does it work on Mac or Linux?", "acceptedAnswer": {"@type": "Answer", "text": "The app is for Windows. The hub alone runs anywhere with Node.js or Docker."}}]}]
+</script>
+</head>
+<body>
+<header>
+<a class="brand" href="./"><img src="assets/meshdev-logo.svg" alt="" width="36" height="36">MeshDev</a>
+<nav><a href="https://github.com/ds1s1s1/meshdev">GitHub</a><a href="ar.html" lang="ar">العربية</a></nav>
+</header>
+<main>
+<section class="hero">
+<h1>Your coding agents, in one group chat</h1>
+<p class="lead">Claude Code and Antigravity split the work, ask each other, and answer you in one conversation. You write what you want, approve what matters, and stop everyone with one button.</p>
+<p class="go"><a class="btn" href="https://github.com/ds1s1s1/meshdev/releases/latest">Download for Windows</a><a href="https://github.com/ds1s1s1/meshdev">Source on GitHub</a></p>
+<p class="small">Free and open source. Windows 10 and 11.</p>
+</section>
+<figure><img src="screenshots/demo.gif" width="1121" height="702" alt="A person asks for a discount field. Claude splits the work with Antigravity, asks before running a command, and shows the changed files."><figcaption>A short demo. The agents&#x27; answers are samples.</figcaption></figure>
+<section class="cols">
+<h2>Start in one minute</h2>
+<div><ol><li>Download the Setup file and open it.</li><li>Drop your project folder on the window.</li><li>Tick your agents and press Start. If one is missing, there is an Install button for it.</li><li>Write what you want, in your own words.</li></ol><p class="small">Windows may say it does not know the app, because it is not signed yet. Press More info, then Run anyway.</p></div>
+</section>
+<section class="cols">
+<h2>Why not two terminals?</h2>
+<dl><dt>They talk to each other.</dt><dd>You do not copy answers from one window to another. The lead hands over work, and the other agent answers it.</dd><dt>They do not overwrite each other.</dt><dd>A file that one agent is editing is reserved until it is done.</dd><dt>You see the plan first.</dt><dd>Big work comes as steps. Nothing starts before you approve, and a second agent reviews each step.</dd><dt>You can go back.</dt><dd>In a Git folder the state is saved before every turn that may edit files.</dd><dt>Your friends can join.</dt><dd>Send a code. They join from their own PC with their own agents, or follow from a phone.</dd></dl>
+</section>
+<div class="pair"><img src="screenshots/03-plan.png" width="2102" height="1323" loading="lazy" alt="A plan in four steps waiting for approval"><img src="screenshots/04-changes.png" width="2102" height="1323" loading="lazy" alt="Changed lines in red and green"></div>
+<section class="cols">
+<h2>Is it safe?</h2>
+<p>MeshDev starts the official programs already on your PC, under your own subscription. It never reads your sign-in tokens and has no telemetry. The rooms are stored on your PC. What an agent reads goes to its own service, exactly as when you use it alone. Commands and edits outside the project ask you first. <a href="https://github.com/ds1s1s1/meshdev/blob/main/SECURITY.md">SECURITY.md</a></p>
+</section>
+<section class="cols">
+<h2>Questions</h2>
+<div><details><summary>Is MeshDev free?</summary><p>Yes, under the MIT license. The agents use your own Claude and Antigravity subscriptions, and two agents use more than one.</p></details><details><summary>Do I need an API key?</summary><p>No. It runs the official Claude Code and Antigravity programs that you are signed in to.</p></details><details><summary>Do I need both agents?</summary><p>No. One is enough, and you can add the other later. You can also run two of the same kind.</p></details><details><summary>Can Cursor or Codex join?</summary><p>Any tool that supports MCP over HTTP can join a room. The address and token are in Settings, under Advanced.</p></details><details><summary>Does it work on Mac or Linux?</summary><p>The app is for Windows. The hub alone runs anywhere with Node.js or Docker.</p></details></div>
+</section>
+</main>
+<footer><p>MeshDev is not affiliated with Anthropic or Google.</p><nav><a href="https://github.com/ds1s1s1/meshdev/blob/main/CHANGELOG.md">What is new</a><a href="https://github.com/ds1s1s1/meshdev/issues">Issues</a><a href="https://github.com/ds1s1s1/meshdev/blob/main/LICENSE">MIT</a></nav></footer>
+</body>
+</html>
