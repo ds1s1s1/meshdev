@@ -25,7 +25,7 @@ export class Hub {
     hubUrl: string,
     private readonly roomCode: string
   ) {
-    this.origin = hubUrl.replace(/\/+$/, '');
+    this.origin = hubUrl.replace(/(?<!\/)\/+$/, '');
   }
 
   get mcpUrl(): string {
