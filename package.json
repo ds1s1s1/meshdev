@@ -34,10 +34,10 @@
     "test": "node --import tsx --test \"tests/*.test.mjs\" \"packages/desktop/renderer/test/*.test.mjs\""
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
+    "@types/node": "^26.6.12",
     "@types/ws": "^8.5.14",
     "tsx": "^4.19.2",
-    "typescript": "^5.7.2"
+    "typescript": "^7.1.2"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",
